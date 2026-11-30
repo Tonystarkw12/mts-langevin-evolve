@@ -17,3 +17,6 @@ output_*/
 .vscode/
 .idea/
 .DS_Store
+
+# tgrep cache
+.tgrep/
