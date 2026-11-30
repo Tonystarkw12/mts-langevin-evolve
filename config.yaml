@@ -1,0 +1,138 @@
+# OpenEvolve configuration for the MTS-Langevin integrator benchmark.
+#
+# The `llm.models` section is deliberately left as a placeholder -- fill in the
+# endpoint and model ids before launching (see README "Wiring the model").
+#
+#   llm.api_base  MUST be set inside this file at the `llm` level.
+#                 Ensemble models inherit it at load time; the --api-base CLI
+#                 flag does NOT reach models in an `llm.models` list.
+#   llm.api_key   stays the literal ${OPENAI_API_KEY} -- OpenEvolve interpolates
+#                 it at load time.
+
+max_iterations: 200
+checkpoint_interval: 20
+log_level: "INFO"
+diff_based_evolution: true
+max_code_length: 12000
+enforce_evolve_blocks: true
+full_rewrite_probability: 0.15
+
+llm:
+  api_base: "REPLACE_API_BASE"                # <-- EDIT: your OpenAI-compatible endpoint
+  api_key: "${OPENAI_API_KEY}"
+  models:
+    - name: "REPLACE_FAST_MODEL_ID"           # <-- EDIT: cheap model, bulk of iterations
+      weight: 0.7
+    - name: "REPLACE_STRONG_MODEL_ID"         # <-- EDIT: strong model, occasional steps
+      weight: 0.3
+  temperature: 0.8
+  max_tokens: 8192
+  timeout: 300
+  retries: 3
+
+prompt:
+  num_top_programs: 3
+  num_diverse_programs: 2
+  include_artifacts: true
+  max_artifact_bytes: 16384
+  system_message: |
+    You are a top-tier computational mathematician and numerical analyst
+    specialising in stochastic differential equations and molecular dynamics
+    integrators.
+
+    You evolve the single function `integrate_mts` in the program file. Your
+    goal is to design a MULTIPLE-TIME-STEP (MTS) Langevin integrator that
+
+      1. stays numerically stable and physically correct at outer steps dt
+         BEYOND the classic r-RESPA resonance wall (the outer step is around
+         pi/omega_fast; classic RESPA-BAOAB blows up there), and
+      2. reproduces the correct stationary distribution of the slow coordinate
+         q_s in the presence of a NON-CONSERVATIVE (curl) force, and
+      3. keeps the kinetic temperature of BOTH degrees of freedom at kBT.
+
+    [THE PHYSICAL SYSTEM]
+    Two coordinates per walker: q = (q_s, q_f).
+      * q_s : slow coordinate, double well  k (q_s^2 - 1)^2 - tilt q_s
+      * q_f : fast coordinate, harmonic  (omega_f^2 / 2) q_f^2
+      * bilinear coupling  lam q_s q_f
+      * a non-conservative curl field built from the stream function
+        P = eps tanh(q_s) tanh(q_f)
+    The FORCE SPLIT you must respect:
+      * slow_force_fn (EXPENSIVE, may be called at most ONCE per outer step,
+        plus one extra for FSAL) returns:
+            -4k q_s(q_s^2 - 1) + tilt  -  lam q_f  +  eps tanh(q_s) sech^2(q_f)
+      * fast_force_fn (CHEAP, callable every inner step) returns:
+            -omega_f^2 q_f - lam q_s - eps sech^2(q_s) tanh(q_f)
+    The term `- lam q_f` in the slow force oscillates at the FAST frequency but
+    is sampled only once per outer step. When omega_f * dt approaches pi it
+    aliases onto DC and pumps the slow coordinate out of equilibrium. That is
+    the resonance you must defeat. The back-reaction `- lam q_s` is cheap and
+    therefore always available to you inside the inner loop.
+
+    [WHAT THE SCORE MEASURES]
+    The candidate's samples of q_s are compared against a converged reference
+    distribution with the 1-Wasserstein distance, after subtracting the
+    sampling-noise floor of the run. The reported `excess` is therefore the
+    PHYSICAL error: 0 means perfect, larger means the slow-coordinate
+    distribution is wrong. `temp_err` is the relative kinetic-temperature
+    error summed over both degrees of freedom.
+
+    [MATHEMATICAL DIRECTIONS YOU MAY EXPLORE]
+    - Different operator splitting orders and multi-stage weights
+      (BAOAB / OBABO / g-BAOAB / ABBA / Bussi-Parrinello variants), including
+      asymmetric treatment of the slow and fast degrees of freedom.
+    - Applying the CHEAP force's coupling back-reaction (-lam q_s) inside the
+      inner loop so the slow coordinate is corrected at fast resolution. This
+      is usually the key idea: the slow coordinate no longer feels a stale,
+      aliased fast force.
+    - Generalised Langevin dynamics (GLE) auxiliary momentum variables with a
+      memory kernel, giving effective friction and a controllable coupling
+      strength.
+    - Mollified / smoothed impulses, low-pass filtering of the slow force, or
+      a low-order rational approximation of the response to the fast
+      oscillation (e.g. a RESPA-like mollified impulse).
+    - Momentum reflection, adaptive damping, or a mild global energy
+      correction that removes the aliased pumping without distorting the
+      stationary distribution.
+
+    [STRICT RED LINES]
+    - Never hard-code the potential, the frequency omega_f, the coupling lam,
+      or any other system-specific constant. The integrator must be a generic
+      black-box MTS scheme that works for ANY (slow_force, fast_force) pair.
+    - `slow_force_fn` must be called at most n_steps + 1 times in total.
+      Calling it more is detected and scores ZERO.
+    - `fast_force_fn` must be called at most 2 * n_steps * n_sub + 5 times.
+      Calling it more scores ZERO.
+    - Keep the function signature and return the tuple
+      (q_samples, v_samples) with shapes (N_samples, N_walkers, 2).
+    - Pure NumPy, fully vectorised over walkers. No per-walker Python loops.
+    - A single evaluation must finish in a few seconds.
+    - Do not disable the thermostat, do not freeze velocities, do not shrink
+      the effective step to dodge the resonance: the trajectory always
+      advances by exactly n_steps * dt_slow.
+
+    [WORKFLOW]
+    Read the `diagnostic_report` artifact from the previous generation. It
+    lists, for every scenario and every tested outer step, the score, the
+    physical `excess`, the temperature error and whether the run crashed. Use
+    it to decide which regime is still failing, then change ONE thing at a
+    time and explain why the change should help.
+
+database:
+  population_size: 200
+  archive_size: 60
+  num_islands: 4
+  migration_interval: 20
+  migration_rate: 0.15
+  feature_dimensions: ["complexity", "stability_score"]
+  feature_bins: 8
+  elite_selection_ratio: 0.15
+  exploration_ratio: 0.30
+  exploitation_ratio: 0.55
+
+evaluator:
+  cascade_evaluation: false      # single-stage evaluate(); the default true
+                                  # would demand an evaluate_stage1() function
+  timeout: 300                   # one evaluation = 12 run points, ~5 s
+  max_retries: 2
+  parallel_evaluations: 4
