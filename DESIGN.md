@@ -1,5 +1,7 @@
 # MTS-Langevin Evolution Benchmark — design notes
 
+**English** | [简体中文](./DESIGN.zh-CN.md)
+
 ## Goal
 
 Evolve a **multiple-time-step (MTS) Langevin integrator** that stays physically
@@ -107,19 +109,43 @@ Two independent runs of the same design (`diag_noise.py`):
 Note the 1024-walker row: the *reference* W1 (0.025) is **smaller** than the
 run-to-run W1 (0.056) — the reference has 200k samples, so it is far better
 resolved than a candidate run. Comparing candidate-vs-reference therefore
-penalizes the candidate for its own noise.
+penalises the candidate for its own noise. (The run-to-run W1 is noisy in
+itself at these sample counts; the trend, not any single row, is the result.)
 
 **Consequence:** the noise floor is *not* a constant — it scales with
-`1/sqrt(N_eff)`, so the gate must be relative to the reference's own
-resolution. The evaluator therefore uses the **symmetrised** distance
+`1/sqrt(N_eff)`, so the gate must be relative to the candidate's own sampling
+resolution.
+
+**What the evaluator actually does** (`scoring.py`): it never compares raw
+W1 against a fixed constant. `calibrate.py` first measures, *with the exact
+scoring sampling design*, what a **perfect** integrator would score:
 
 ```
-W1_sym = 0.5 * ( W1(candidate, reference) + W1(candidate, candidate_half_A) )
+floor      = W1(baseline at a tiny step, reference)   # noise + residual bias
+w1_self    = baseline's own run-to-run W1 (halves of its own samples)
 ```
 
-which cancels the candidate's own noise floor, plus a **relative** gate
-`W1_sym / W1_ref < ratio` where `W1_ref` is the reference's self-distance at
-the same sample count.
+Then for a candidate, `w1_self_cand` is its own run-to-run distance, and the
+score subtracts the noise floor, rescaled for the candidate's own density:
+
+```
+expected_perfect = floor + (w1_self_cand - w1_self) / sqrt(2)
+excess           = max(W1(candidate, reference) - expected_perfect, 0)
+```
+
+`excess` is therefore the **physical** error: 0 for a perfect integrator,
+larger when the slow-coordinate distribution is genuinely wrong. The
+`/sqrt(2)` accounts for the fact that a distance between two independent
+samples is inflated by the noise of *both* sides.
+
+Measured floors at the scoring design (1024 walkers, 80 time units,
+25 samples/walker):
+
+| scenario | floor | w1_self |
+|---|---|---|
+| S1_primary | 0.0118 | 0.0159 |
+| S2_soft | 0.0038 | 0.0236 |
+| S3_stiff | 0.0099 | 0.0135 |
 
 ## Scenarios
 
@@ -144,4 +170,8 @@ S3 never enters `combined_score`. It is the OOD blind test: `w_f = 20` sits
 | `calibrate.py` | measures the resonance wall, freezes the evaluation grid |
 | `diag_noise.py` | W1 noise-floor study (sets the sampling design) |
 | `diag_wall.py` | failure-mode characterisation (resonance vs Verlet wall) |
+| `sandbox.py` | candidate integrity controls (import block + static screen) |
+| `test_gates.py` | negative tests: proves every anti-cheat gate fires |
 | `config.yaml` | OpenEvolve configuration (models filled in later) |
+| `README.zh-CN.md` | 中文版说明 |
+| `DESIGN.zh-CN.md` | 中文版设计笔记 |

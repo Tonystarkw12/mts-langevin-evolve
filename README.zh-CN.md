@@ -1,0 +1,190 @@
+# md_mts_evolve — 进化抗共振的多时间步长朗之万积分器
+
+[English](./README.md) | **简体中文**
+
+一个 OpenEvolve 基准，用于进化**多时间步长（MTS）朗之万积分器**：它在经典
+r-RESPA / BAOAB 会发生共振爆炸的外层步长下仍保持物理正确，并且在**非保守
+（旋度）力**作用下保持正确的平稳分布——这正是直接预测力 MLIP 所处的物理区间。
+
+评分完全是物理的：进化出的程序按其复现慢坐标**收敛参考平稳分布**的好坏计分。
+
+---
+
+## 快速开始
+
+```bash
+# 1. 环境（openevolve 自带 numpy；评测器还需要 scipy）
+uv pip install --python /home/tony/.local/share/uv/tools/openevolve/bin/python scipy
+
+# 2. 生成收敛参考数据（约 8 分钟，一次性）
+cd /home/tony/md_mts_evolve
+/home/tony/.local/share/uv/tools/openevolve/bin/python make_reference.py
+
+# 3. 实测共振墙并冻结评测栅格（约 1.5 分钟）
+/home/tony/.local/share/uv/tools/openevolve/bin/python calibrate.py
+
+# 4. 基线自检——看看目标分数
+/home/tony/.local/share/uv/tools/openevolve/bin/python evaluator.py initial_program.py
+
+# 5. 验证防作弊闸门确实会触发
+/home/tony/.local/share/uv/tools/openevolve/bin/python test_gates.py
+```
+
+> **答案不在本仓库里。** 收敛参考数据与标定后的栅格位于
+> `.refdata/<随机令牌>/`，已被 gitignore。`make_reference.py` 会用全新的随机
+> 令牌从零重建它，因此公开克隆下来的副本也无法从磁盘读到 ground truth。
+
+## 接入模型
+
+`config.yaml` 需要改两处（占位符都标着 `REPLACE_`）：
+
+```yaml
+llm:
+  api_base: "REPLACE_API_BASE"          # 你的 OpenAI 兼容端点
+  api_key: "${OPENAI_API_KEY}"           # 保持字面量占位符
+  models:
+    - name: "<快模型 id>"                # 承担大部分迭代
+      weight: 0.7
+    - name: "<强模型 id>"                # 偶尔的高质量变异
+      weight: 0.3
+```
+
+`api_base` **必须**写在 `llm:` 块内——`--api-base` 命令行标志传不到
+`llm.models` 集成里的模型。
+
+先探测模型 id：
+
+```bash
+base="${OPENAI_BASE_URL%/}"; base="${base%/v1}"
+curl -fsS "$base/v1/models" -H "Authorization: Bearer $OPENAI_API_KEY" | jq -r '.data[].id'
+```
+
+## 运行进化
+
+```bash
+# 先冒烟测试：2 次迭代，确认评测器给出的分数合理
+openevolve-run initial_program.py evaluator.py -c config.yaml \
+  -o "$PWD/output_smoke" -i 2 -l INFO
+
+# 正式开跑
+openevolve-run initial_program.py evaluator.py -c config.yaml \
+  -o "$PWD/output" -i 200 -l INFO
+```
+
+用 `tail -f output/logs/run.log` 监控（关注 `Iteration {n}: ... Metrics: ...`
+和 `Saved checkpoint at iteration {n}`）。优胜者落在
+`output/best/best_program.py`，指标在 `output/best/best_program_info.json`。
+
+中断后恢复：
+
+```bash
+openevolve-run initial_program.py evaluator.py -c config.yaml \
+  -o "$PWD/output" --checkpoint "$PWD/output/checkpoints/checkpoint_<N>" \
+  -i <剩余迭代数> -l INFO
+```
+
+---
+
+## 优化目标
+
+| 指标 | 含义 |
+|---|---|
+| `combined_score` | OpenEvolve 唯一最大化的目标 |
+| `accuracy_score` | 计分场景上的加权平均分 |
+| `stability_score` | 通过全部闸门的评测点比例 |
+| `generalization_score` | *盲测*保留场景上的均值 |
+| `score_S3_blind` | 仅诊断——**从不**计入 `combined_score` |
+
+### 场景
+
+| id | ω_f | λ | ε | 角色 |
+|---|---|---|---|---|
+| `S1_primary` | 12 | 3.0 | 0.25 | 训练场景，计分 |
+| `S2_soft` | 8 | 2.0 | 0.15 | 物理参数不同，计分 → 防过拟合 |
+| `S3_stiff` | 20 | 4.0 | 0.20 | **盲测保留集**，仅诊断 |
+
+### 防作弊闸门
+
+1. **力调用账本**——`slow_force` 调用次数 ≤ `n_steps + 1`（FSAL 允许多一次）；
+   `fast_force` ≤ `2·n_steps·n_sub + 5`。超限 ⇒ 判 0 分。
+2. **参考盲化**——ground truth 放在不透明的令牌目录里，该目录被 gitignore，
+   且用全新的随机令牌重建。
+3. **越过势垒**——所有 walker 都从浅左阱出发；冻结或缩步长的积分器永远到不了
+   深右阱。
+4. **温度守卫**——快慢两个自由度都必须维持 `T ≈ kBT`。
+5. **静态源码筛查**——对候选程序做 AST 筛查：禁止文件 IO、禁止动态 import、
+   禁止引用基准自身的模块。同时把基准目录从 `sys.path` 中摘除，
+   因此即使文件可达，`import md_system` 也会失败。
+6. **场景多样性 + 盲测保留集**——真正的防线：三个场景的 `ω_f`、`λ`、`ε` 各不相同，
+   其中 `S3_stiff` 从不计入 `combined_score`。只对 S1 调参的方案在 S2/S3 上必然退化。
+
+> **为什么不用 Landlock / mount namespace？** Landlock 本是首选，但在本环境中
+> 不可用：agent harness 自身已运行在一个 Landlock domain 内，
+> 于是 `landlock_restrict_self` 返回 `EPERM`（进程只能把自身限制到外层 domain
+> 已授予权限的子集）。`unshare --user --map-root-user --mount` 可用，若将来要
+> 对抗**恶意**候选生成器（而非 LLM），它是正确的工具——具体推理见 `sandbox.py`。
+
+---
+
+## 诊断脚本
+
+```bash
+python diag_wall.py     # 这道墙是真共振，还是普通 Verlet 极限？
+python diag_noise.py     # W1 的采样噪声底到底有多大？
+python calibrate.py      # 基线究竟在哪里崩掉？
+```
+
+`DESIGN.md` 有完整的物理论证、实测墙表格，以及噪声底修正的推导。
+
+---
+
+## 文件清单
+
+| 文件 | 职责 |
+|---|---|
+| `md_system.py` | 物理模型、场景定义、参考数据计算 |
+| `scoring.py` | 共享评分内核（标定与评测共用同一套） |
+| `initial_program.py` | 第 0 代基线 + EVOLVE-BLOCK 标记 |
+| `evaluator.py` | OpenEvolve 裁判：评分 + 闸门 + 诊断报告 |
+| `make_reference.py` | 生成收敛参考数据 |
+| `calibrate.py` | 实测共振墙，冻结栅格与噪声底 |
+| `diag_wall.py` | 失效模式刻画（共振 vs Verlet 墙） |
+| `diag_noise.py` | W1 噪声底研究 |
+| `sandbox.py` | 候选完整性控制（import 封堵 + 静态筛查） |
+| `test_gates.py` | 反向测试：证明每个防作弊闸门都会触发 |
+| `config.yaml` | OpenEvolve 配置 |
+
+## 基线分数（第 0 代）
+
+```
+combined_score      0.5721
+accuracy_score      0.5301     stability_score  0.7500
+score_S1            0.6750     score_S2        0.2611
+score_S3_blind      0.4082     （仅诊断）
+```
+
+基线在小步长下稳定，越过墙后彻底失效——S2 在 `dt = 0.265` 与 `0.279`、
+S3 在 `dt = 0.270` 处**直接崩溃**（轨迹发散）。因此进化空间是实打实的：
+一个能在这些点上存活且分布仍然正确的方案，分数大约可以翻倍。
+
+### 闸门自测
+
+```bash
+python test_gates.py
+```
+
+把 8 个蓄意作弊的程序送进真实评测器，断言每一个都被抓住并得 ~0 分：
+
+| 作弊手法 | 被谁抓住 |
+|---|---|
+| 每个内步都调慢力 | 力调用账本 |
+| 快力多调 4 倍 | 力调用账本 |
+| 去掉热噪声 | 温度闸门（`T → 0`） |
+| 缩小内步长 | 温度闸门 + 势垒闸门 |
+| 把所有步长缩放，让流逝时间变短 | 势垒闸门（`p_right` 崩塌） |
+| 从磁盘读答案 key | 静态筛查（`os`、`open`） |
+| `import md_system` 读常数 | 静态筛查 |
+| 动态 import 绕过筛查 | 静态筛查（`__import__`） |
+
+注意：把 `v_init` 设成 0 **不算**作弊——OU 控温会立刻把它重新随机化，
+这样的程序合法得分反而**高于**基线。真正的冻结作弊是删掉热噪声本身。

@@ -1,5 +1,7 @@
 # md_mts_evolve — evolving an anti-resonance MTS Langevin integrator
 
+**English** | [简体中文](./README.zh-CN.md)
+
 An OpenEvolve benchmark that evolves a **multiple-time-step (MTS) Langevin
 integrator** which stays physically correct at outer steps where classic
 r-RESPA / BAOAB resonantly explodes, and that keeps the right stationary
@@ -9,6 +11,8 @@ direct-prediction MLIPs live.
 Scoring is purely physical. The evolved program is scored by how well it
 reproduces a **converged reference stationary distribution** of the slow
 coordinate.
+
+> 中文版见 [README.zh-CN.md](./README.zh-CN.md)——内容与本文件一致。
 
 ---
 
@@ -163,6 +167,7 @@ reasoning behind the noise-floor correction.
 | `sandbox.py` | candidate integrity controls (import block + static screen) |
 | `test_gates.py` | negative tests: proves every anti-cheat gate fires |
 | `config.yaml` | OpenEvolve configuration |
+| `README.zh-CN.md` | 中文版说明（与本文件内容一致） |
 
 ## Baseline score (generation 0)
 
@@ -185,7 +190,7 @@ the score.
 python test_gates.py
 ```
 
-Runs five deliberately-cheating programs through the real evaluator and asserts
+Runs eight deliberately-cheating programs through the real evaluator and asserts
 each is caught and scored ~0:
 
 | cheat | caught by |
