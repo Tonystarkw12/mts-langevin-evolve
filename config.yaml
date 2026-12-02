@@ -18,15 +18,26 @@ enforce_evolve_blocks: true
 full_rewrite_probability: 0.15
 
 llm:
-  api_base: "REPLACE_API_BASE"                # <-- EDIT: your OpenAI-compatible endpoint
-  api_key: "${OPENAI_API_KEY}"
+  # magpie gateway. The key is read from the environment; OpenEvolve only
+  # interpolates ${VAR} for api_key, so point it at your magpie credential.
+  api_base: "http://127.0.0.1:3425/v1"
+  api_key: "${NEWAPI_API_KEY}"
   models:
-    - name: "REPLACE_FAST_MODEL_ID"           # <-- EDIT: cheap model, bulk of iterations
-      weight: 0.7
-    - name: "REPLACE_STRONG_MODEL_ID"         # <-- EDIT: strong model, occasional steps
-      weight: 0.3
+    # deepseek-v4-flash is a NON-reasoning model: reasoning_tokens=0, responds
+    # fast, and emits a clean SEARCH/REPLACE diff that exactly matches the
+    # current code. Reasoning models (spark-x2.6, deepseek-v4.1-flash) were
+    # tested and rejected: they spend the entire output budget on
+    # reasoning_content, leaving content empty, so OpenEvolve reports "LLM
+    # returned None response" and no candidate is ever produced.
+    - name: "deepseek-v4-flash"
+      weight: 1.0
   temperature: 0.8
-  max_tokens: 8192
+  # non-reasoning model: reasoning_tokens=0, so max_tokens is pure output budget
+  # with no reasoning competition. 4000 was observed to truncate the diff
+  # (completion_tokens hit the cap mid-REPLACE block, so the closing
+  # >>>>>>> REPLACE marker was never written and no valid diff was found).
+  # 8000 gives the model room to finish the diff plus its reasoning prose.
+  max_tokens: 8000
   timeout: 300
   retries: 3
 

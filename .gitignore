@@ -20,3 +20,8 @@ output_*/
 
 # tgrep cache
 .tgrep/
+
+# Repowise local index & auto-generated editor instructions
+.repowise/
+.claude/
+.github/copilot-instructions.md
