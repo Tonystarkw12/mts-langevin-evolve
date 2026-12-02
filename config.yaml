@@ -19,21 +19,26 @@ llm:
   api_base: "http://127.0.0.1:3425/v1"
   api_key: "${NEWAPI_API_KEY}"
   models:
-    # deepseek-v4-flash is a NON-reasoning model: reasoning_tokens=0, responds
-    # fast, and emits a clean SEARCH/REPLACE diff that exactly matches the
-    # current code. Reasoning models (spark-x2.6, deepseek-v4.1-flash) were
-    # tested and rejected: they spend the entire output budget on
-    # reasoning_content, leaving content empty, so OpenEvolve reports "LLM
-    # returned None response" and no candidate is ever produced.
-    - name: "deepseek-v4-flash"
-      weight: 1.0
+    # Primary: stepcode/step-5 (unlimited quota today; bounded reasoning_effort
+    # keeps reasoning_tokens compact so SEARCH/REPLACE diffs complete cleanly).
+    - name: "stepcode/step-5"
+      weight: 0.55
+      reasoning_effort: "low"
+      max_tokens: 16000
+      timeout: 180
+    # Deeper mathematical derivation pass on stepcode/step-5
+    - name: "stepcode/step-5"
+      weight: 0.25
+      reasoning_effort: "medium"
+      max_tokens: 24000
+      timeout: 240
+    # Cross-family non-reasoning partner (200 Chat reqs quota; ~40 calls in 200 iters)
+    - name: "copilot/gpt-4.1"
+      weight: 0.20
+      max_tokens: 8000
+      timeout: 120
   temperature: 0.8
-  # non-reasoning model: reasoning_tokens=0, so max_tokens is pure output budget
-  # with no reasoning competition. 4000 was observed to truncate the diff
-  # (completion_tokens hit the cap mid-REPLACE block, so the closing
-  # >>>>>>> REPLACE marker was never written and no valid diff was found).
-  # 8000 gives the model room to finish the diff plus its reasoning prose.
-  max_tokens: 8000
+  max_tokens: 16000
   timeout: 180
   retries: 3
 
