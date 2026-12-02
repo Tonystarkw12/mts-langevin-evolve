@@ -59,6 +59,7 @@ _state = {"import_blocked": False, "screened": 0}
 
 # Modules a candidate may import. Anything else is a red flag.
 _ALLOWED_IMPORTS = {
+    "__future__",
     "numpy", "np", "math", "scipy", "cmath", "random", "typing",
     "collections", "itertools", "functools", "operator", "statistics",
 }
@@ -74,9 +75,10 @@ _FORBIDDEN_NAMES = (
     "refdata_root",
 )
 
-# File-system / process access primitives that would let a candidate escape.
+# File-system / process access / reflection primitives that would let a candidate escape.
 _FORBIDDEN_ATTRS = {
     "open", "exec", "eval", "compile", "__import__", "input", "breakpoint",
+    "getattr", "setattr", "globals", "locals", "vars",
 }
 
 _FORBIDDEN_MODULES = {

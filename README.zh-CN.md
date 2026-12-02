@@ -71,7 +71,7 @@ openevolve-run initial_program.py evaluator.py -c config.yaml \
   -o "$PWD/output" -i 200 -l INFO
 ```
 
-用 `tail -f output/logs/run.log` 监控（关注 `Iteration {n}: ... Metrics: ...`
+用 `tail -f output/logs/openevolve_*.log` 监控（关注 `Iteration {n}: ... Metrics: ...`
 和 `Saved checkpoint at iteration {n}`）。优胜者落在
 `output/best/best_program.py`，指标在 `output/best/best_program_info.json`。
 

@@ -21,11 +21,12 @@ r-RESPA/BAOAB 共振爆炸的外层步长下仍物理正确，且在**非保守�
 
 | 项 | 状态 |
 |---|---|
-| 参考数据 + 标定栅格 | ✅ 已生成（`.refdata/<token>/`，已 gitignore，答案 key 不在 git） |
-| 基线（第 0 代）自检 | ✅ `combined_score = 0.5721`（已验证，干净 clone 可复现） |
-| 防作弊闸门 | ✅ 8 个负向测试全过（`python test_gates.py`） |
-| 模型接线 + 冒烟测试 | ✅ **已验证**：magpie + `deepseek-v4-flash`，`max_tokens=8000` 不截断、能产出有效候选（`completion_tokens=1780`，`Iteration N: Program completed`） |
-| 正式进化跑 | ❌ 未启动（冒烟确认通路后即可开 200 代） |
+| 物理模型 + 评测/标定/沙箱修复 | ✅ 已完成（有界曲率双阱 + 真慢对快共振耦合 $\kappa_c$，切断 S3 盲测泄露，修复 `1.25×wall_dt` 截断与 `w1_self` 漏洞） |
+| 参考数据 + 标定栅格 | ✅ 已按修复后物理重建（`.refdata/<token>/`，已 gitignore） |
+| 基线（第 0 代）自检 | ✅ `combined_score = 0.3065`（S1=0.2204 pass=0.50, S2=0.2293 pass=0.50, S3盲=0.2259 pass=0.50）；6 行黑盒 Long-Average Mollified Impulse 金丝雀达 `0.5755`（pass=1.00/1.00/1.00，S3盲=0.4787） |
+| 防作弊闸门 | ✅ 10 个负向测试 + `__future__` 正向测试 + S3 零泄露断言全过（`python test_gates.py`） |
+| 模型接线 + 并发调优 | ⚠️ 已调整 `parallel_evaluations: 2`, `timeout: 180`（原并发 4 导致 3/6 迭代超时）；正式跑前先做 4~6 代新冒烟确认无超时 |
+| 正式进化跑 | ❌ 未启动（新冒烟确认通路与稳定吞吐后开 200 代） |
 
 **本次会话最大成果**：选定了可用的模型并验证了预算。推理模型
 （spark-x2.6、deepseek-v4.1-flash）**全部不可用**，`deepseek-v4-flash` +
@@ -137,7 +138,7 @@ openevolve-run initial_program.py evaluator.py -c config.yaml \
   -o "$PWD/output" -i 200 -l INFO
 ```
 
-**监控**：`tail -f output/logs/run.log`，看 `Iteration {n}: ... Metrics: ...`
+**监控**：`tail -f output/logs/openevolve_*.log`，看 `Iteration {n}: ... Metrics: ...`
 和 `Saved checkpoint at iteration {n}`。
 
 **中断恢复**：
@@ -177,8 +178,10 @@ openevolve-run initial_program.py evaluator.py -c config.yaml \
 
 ### 基线表现（进化靶子）
 
-`combined_score=0.5721`，S1=0.675，S2=0.261，S3盲=0.408。**S2 在
-dt=0.265/0.279、S3 在 dt=0.270 直接崩溃**。进化空间约 2 倍。
+`combined_score=0.3065`，S1=0.2204 (pass=0.50)，S2=0.2293 (pass=0.50)，S3盲=0.2259 (pass=0.50)。
+三场景共振墙均精确跟随 $\pi/\omega_f$，且 `lam=kappa_c=0` 解耦基线 100% 稳定。
+6 行黑盒 Long-Average Mollified Impulse 金丝雀已验证可推到 `0.5755`（12/12 全过），
+向 `0.85–0.95` 仍有 ~3 倍进化空间。
 
 ---
 

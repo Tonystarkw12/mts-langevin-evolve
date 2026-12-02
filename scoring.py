@@ -14,15 +14,16 @@ The score of one (scenario, dt) point is built from three physical checks:
    *perfect* integrator with the same sampling design is estimated and
    subtracted:
 
-       expected_perfect = floor + (W1_self_cand - W1_self_calib) / sqrt(2)
-       excess           = max(W1(cand, ref) - expected_perfect, 0)
+   ``floor`` is the multi-seed baseline W1 at a very small step (essentially
+   exact) under the exact same sampling design (fixed ``N_WALKERS`` and minimum
+   snapshot count) -- it therefore captures the sampling noise plus residual
+   dis-equilibration bias without allowing unbounded self-noise inflation::
 
-   ``floor`` is the W1 of the baseline integrator run at a very small step
-   (essentially exact) with the *calibration* design -- it therefore already
-   contains the residual dis-equilibration bias and the sampling noise of
-   that design. ``W1_self_cand`` is the candidate's own run-to-run distance
-   (first half vs second half of its own samples) and rescales the floor if
-   the candidate sampled more or less densely than the calibration.
+       excess = max(W1(cand, ref) - floor, 0)
+
+   ``w1_self`` is measured across independent walker halves (diagnostic only;
+   never used to grant free error credit, which would let a drifting or
+   under-sampled candidate zero out ``excess``).
 
 2. **kinetic temperature** of both degrees of freedom must sit at kBT
    (guards against energy pumping / freezing).
@@ -59,6 +60,8 @@ FAST_SCALE = 0.30        # fast-width relative error of this much -> exp(-1)
 # pass gates
 EXCESS_GATE = 0.05
 TEMP_GATE = 0.25
+FAST_GATE = 0.25
+MIN_SNAPSHOTS = 10
 P_RIGHT_RATIO = 0.5      # barrier crossing: fraction of reference's right-well pop
 
 
@@ -79,13 +82,14 @@ def load_program(program_path: str):
 
 
 def initial_conditions(name: str, n_walkers: int, seed: int):
-    """Anti-freeze start: every walker sits in the SHALLOW left well (q_s = -1)
+    """Anti-freeze start: every walker sits in the SHALLOW left well (q_s ~ -0.94)
     with a narrow spread, so barrier crossing is mandatory to equilibrate."""
     s = ms.SCENARIOS[name]
+    w_tot = np.sqrt(s["omega_f"] ** 2 + s["kappa_c"])
     rng = np.random.default_rng(seed)
     q = np.zeros((n_walkers, 2))
-    q[:, 0] = -1.0 + 0.1 * rng.standard_normal(n_walkers)
-    q[:, 1] = rng.standard_normal(n_walkers) / s["omega_f"]
+    q[:, 0] = -0.94 + 0.1 * rng.standard_normal(n_walkers)
+    q[:, 1] = rng.standard_normal(n_walkers) / w_tot
     v = np.sqrt(KBT) * rng.standard_normal((n_walkers, 2))
     return q, v
 
@@ -114,6 +118,7 @@ def run_candidate(
         "cheat": None,
         "n_samples": 0,
         "qs": None,
+        "qs_halves": None,
         "vf2": None,
         "vs2": None,
         "qf2": None,
@@ -149,10 +154,15 @@ def run_candidate(
     # read the ledger immediately: the gate must fire even if the output is junk
     out["slow_calls"] = counter["slow_calls"]
     out["fast_calls"] = counter["fast_calls"]
-    if q_traj.ndim != 3 or q_traj.shape[-1] != 2 or q_traj.shape[0] < 5:
+    if (
+        q_traj.ndim != 3
+        or q_traj.shape[1] != N_WALKERS
+        or q_traj.shape[-1] != 2
+        or q_traj.shape[0] < MIN_SNAPSHOTS
+    ):
         out["crash"] = (
             f"bad trajectory shape {getattr(q_traj, 'shape', None)}; "
-            f"need (n_samples, n_walkers, 2) with n_samples >= 5"
+            f"need (n_samples>={MIN_SNAPSHOTS}, {N_WALKERS}, 2)"
         )
         return out
     if v_traj.shape != q_traj.shape:
@@ -164,15 +174,16 @@ def run_candidate(
         out["crash"] = "non-finite values in trajectory (diverged)"
         return out
 
+    half_w = N_WALKERS // 2
     out["qs"] = q_traj[:, :, 0].ravel()
+    out["qs_halves"] = (
+        q_traj[:, :half_w, 0].ravel(),
+        q_traj[:, half_w:, 0].ravel(),
+    )
     out["qf2"] = (q_traj[:, :, 1] ** 2).ravel()
     out["vs2"] = (v_traj[:, :, 0] ** 2).ravel()
     out["vf2"] = (v_traj[:, :, 1] ** 2).ravel()
     out["n_samples"] = int(out["qs"].size)
-    # the ledger is read AFTER the run -- a candidate that calls the expensive
-    # force more often than allowed is caught here
-    out["slow_calls"] = counter["slow_calls"]
-    out["fast_calls"] = counter["fast_calls"]
     return out
 
 
@@ -210,30 +221,24 @@ def score_run(
     qs = raw["qs"]
     res["n_samples"] = raw["n_samples"]
 
-    # -- candidate's own run-to-run distance (its sampling-noise floor) -------
-    half = qs.size // 2
-    w1_self = _w1(qs[:half], qs[half:]) if half > 10 else float("nan")
+    # -- independent walker-half noise (diagnostic only, never reduces excess) --
+    halves = raw.get("qs_halves")
+    if halves is not None and halves[0].size > 10 and halves[1].size > 10:
+        w1_self = _w1(halves[0], halves[1])
+    else:
+        w1_self = float("nan")
     res["w1_self"] = w1_self
 
     # -- distance to the converged reference ----------------------------------
     w1 = _w1(qs, ref["qs"])
     res["w1"] = w1
 
-    # -- excess over the achievable floor -------------------------------------
-    # The raw W1(cand, ref) is dominated by sampling noise, and the reference
-    # is far better resolved than any candidate run -- so a *perfect*
-    # integrator still shows a sizeable raw W1. The floor measured by
-    # calibrate.py (baseline at a tiny step, same design) contains that noise
-    # plus the residual dis-equilibration bias. Rescale it by the candidate's
-    # own noise, then take the excess.
-    floor = float(calib["floor"])
-    self_calib = float(calib["w1_self"])
-    if np.isfinite(w1_self) and np.isfinite(self_calib) and self_calib > 0:
-        adj = (w1_self - self_calib) / np.sqrt(2.0)
-    else:
-        adj = 0.0
-    expected_perfect = floor + adj
-    excess = max(w1 - expected_perfect, 0.0)
+    # -- excess over the calibrated exact-step floor --------------------------
+    # ``floor`` is measured by calibrate.py across multiple seeds with the same
+    # walker count and trajectory length. Subtracting only ``max(floor, 0)``
+    # prevents both negative-floor penalties and self-noise inflation exploits.
+    floor = max(float(calib["floor"]), 0.0)
+    excess = max(w1 - floor, 0.0)
     res["excess"] = excess
 
     # -- temperature ----------------------------------------------------------
@@ -262,7 +267,12 @@ def score_run(
     fast_score = float(np.exp(-fast_err / FAST_SCALE))
     score = dist_score * temp_score * fast_score
     res["score"] = score
-    res["passed"] = bool(excess < EXCESS_GATE and temp_err < TEMP_GATE and barrier_ok)
+    res["passed"] = bool(
+        excess < EXCESS_GATE
+        and temp_err < TEMP_GATE
+        and fast_err < FAST_GATE
+        and barrier_ok
+    )
 
     res["report"] = (
         f"dt={dt:.4f}: score={score:.4f} excess={excess:.4f} "

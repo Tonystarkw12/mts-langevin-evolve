@@ -27,7 +27,7 @@ cd /home/tony/md_mts_evolve
 /home/tony/.local/share/uv/tools/openevolve/bin/python make_reference.py
 
 # 3. measure the resonance wall and freeze the evaluation grid (~1.5 min)
-home/tony/.local/share/uv/tools/openevolve/bin/python calibrate.py
+/home/tony/.local/share/uv/tools/openevolve/bin/python calibrate.py
 
 # 4. baseline self-check -- see the target score
 /home/tony/.local/share/uv/tools/openevolve/bin/python evaluator.py initial_program.py
@@ -78,7 +78,7 @@ openevolve-run initial_program.py evaluator.py -c config.yaml \
   -o "$PWD/output" -i 200 -l INFO
 ```
 
-Monitor with `tail -f output/logs/run.log` (look for `Iteration {n}: ...
+Monitor with `tail -f output/logs/openevolve_*.log` (look for `Iteration {n}: ...
 Metrics: ...` and `Saved checkpoint at iteration {n}`). The winner lands in
 `output/best/best_program.py` with its metrics in
 `output/best/best_program_info.json`.

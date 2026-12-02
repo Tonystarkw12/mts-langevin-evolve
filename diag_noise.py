@@ -26,11 +26,12 @@ def run(n_walkers: int, dt: float, t_total: float, start: str, seed: int, sample
     rng = np.random.default_rng(seed)
     if start == "left":
         q = np.zeros((n_walkers, 2))
-        q[:, 0] = -1.0 + 0.1 * rng.standard_normal(n_walkers)
+        q[:, 0] = -0.94 + 0.1 * rng.standard_normal(n_walkers)
     else:  # equilibrium-ish start
         q = np.zeros((n_walkers, 2))
         q[:, 0] = ms.analytic_qs_samples(SCEN, n_walkers, seed=seed)
-    q[:, 1] = rng.standard_normal(n_walkers) / s["omega_f"]
+    w_tot = np.sqrt(s["omega_f"] ** 2 + s["kappa_c"])
+    q[:, 1] = rng.standard_normal(n_walkers) / w_tot
     v = np.sqrt(ms.KBT) * rng.standard_normal((n_walkers, 2))
 
     slow_f, fast_f, _ = ms.make_forces(SCEN)

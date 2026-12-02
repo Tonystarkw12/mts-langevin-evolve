@@ -28,8 +28,9 @@ def run_trace(name: str, dt: float, n_walkers: int = 256, t_total: float = 40.0,
     if start == "eq":
         q[:, 0] = ms.analytic_qs_samples(name, n_walkers, seed=seed)
     else:
-        q[:, 0] = -1.0 + 0.1 * rng.standard_normal(n_walkers)
-    q[:, 1] = rng.standard_normal(n_walkers) / s["omega_f"]
+        q[:, 0] = -0.94 + 0.1 * rng.standard_normal(n_walkers)
+    w_tot = np.sqrt(s["omega_f"] ** 2 + s["kappa_c"])
+    q[:, 1] = rng.standard_normal(n_walkers) / w_tot
     v = np.sqrt(ms.KBT) * rng.standard_normal((n_walkers, 2))
 
     slow_f, fast_f, _ = ms.make_forces(name)
@@ -69,13 +70,13 @@ def run_trace(name: str, dt: float, n_walkers: int = 256, t_total: float = 40.0,
 
 
 def main() -> None:
-    for name in ("S1_primary", "S2_soft"):
+    for name in ("S1_primary", "S2_soft", "S3_stiff"):
         s = ms.SCENARIOS[name]
         res = ms.resonance_scale(name)
-        cap = ms.dt_slow_verlet_cap(s["k_slow"])
+        cap = ms.dt_slow_verlet_cap(name)
         print(f"\n########## {name}: {s['desc']}")
-        print(f"  pi/w_f = {res:.4f}   slow Verlet cap = {cap:.4f}   lam={s['lam']}")
-        for frac in (0.5, 0.8, 1.0, 1.15, 1.3, 1.6):
+        print(f"  pi/w_f = {res:.4f}   slow Verlet cap = {cap:.4f}   kappa_c={s['kappa_c']} lam={s['lam']}")
+        for frac in (0.5, 0.75, 0.90, 1.0, 1.15, 1.25):
             dt = min(frac * res, cap)
             tr = run_trace(name, dt)
             if tr.size == 0:

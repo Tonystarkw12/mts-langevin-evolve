@@ -1,13 +1,9 @@
 # OpenEvolve configuration for the MTS-Langevin integrator benchmark.
 #
-# The `llm.models` section is deliberately left as a placeholder -- fill in the
-# endpoint and model ids before launching (see README "Wiring the model").
-#
 #   llm.api_base  MUST be set inside this file at the `llm` level.
 #                 Ensemble models inherit it at load time; the --api-base CLI
 #                 flag does NOT reach models in an `llm.models` list.
-#   llm.api_key   stays the literal ${OPENAI_API_KEY} -- OpenEvolve interpolates
-#                 it at load time.
+#   llm.api_key   uses ${VAR} interpolation at load time (point at magpie key).
 
 max_iterations: 200
 checkpoint_interval: 20
@@ -38,7 +34,7 @@ llm:
   # >>>>>>> REPLACE marker was never written and no valid diff was found).
   # 8000 gives the model room to finish the diff plus its reasoning prose.
   max_tokens: 8000
-  timeout: 300
+  timeout: 180
   retries: 3
 
 prompt:
@@ -63,48 +59,56 @@ prompt:
 
     [THE PHYSICAL SYSTEM]
     Two coordinates per walker: q = (q_s, q_f).
-      * q_s : slow coordinate, double well  k (q_s^2 - 1)^2 - tilt q_s
-      * q_f : fast coordinate, harmonic  (omega_f^2 / 2) q_f^2
+      * q_s : slow coordinate in a bounded-curvature asymmetric double well
+              (a/2) q_s^2 + h sech^2(b q_s) - tilt q_s
+      * q_f : fast vibrational coordinate with dominant harmonic stiffness w_f^2
+              plus a residual slow-force stiffness kappa_c (kappa_c / w_f > gamma)
       * bilinear coupling  lam q_s q_f
-      * a non-conservative curl field built from the stream function
-        P = eps tanh(q_s) tanh(q_f)
+      * a divergence-free non-conservative curl field built from stream function
+        P = eps tanh(q_s) tanh(q_f), so F_nc = (dP/dq_f, -dP/dq_s)
     The FORCE SPLIT you must respect:
       * slow_force_fn (EXPENSIVE, may be called at most ONCE per outer step,
-        plus one extra for FSAL) returns:
-            -4k q_s(q_s^2 - 1) + tilt  -  lam q_f  +  eps tanh(q_s) sech^2(q_f)
-      * fast_force_fn (CHEAP, callable every inner step) returns:
-            -omega_f^2 q_f - lam q_s - eps sech^2(q_s) tanh(q_f)
-    The term `- lam q_f` in the slow force oscillates at the FAST frequency but
-    is sampled only once per outer step. When omega_f * dt approaches pi it
-    aliases onto DC and pumps the slow coordinate out of equilibrium. That is
-    the resonance you must defeat. The back-reaction `- lam q_s` is cheap and
-    therefore always available to you inside the inner loop.
+        plus one extra for FSAL) acts on BOTH coordinates and returns [f_s, f_f]:
+            f_s = -a q_s + 2 h b sech^2(b q_s) tanh(b q_s) + tilt
+                  - lam q_f + eps tanh(q_s) sech^2(q_f)
+            f_f = -kappa_c q_f - lam q_s
+      * fast_force_fn (CHEAP, callable inside the inner loop) returns [0, f_f]:
+            f_s = 0
+            f_f = -w_f^2 q_f - eps sech^2(q_s) tanh(q_f)
+    Because the expensive slow force carries a residual stiffness `-kappa_c q_f`
+    on the fast coordinate (just like non-bonded / MLIP forces in real MD),
+    sampling it impulsively once per outer step triggers classic r-RESPA
+    parametric resonance around dt ~ pi / sqrt(w_f^2 + kappa_c) (~0.9 pi / w_f),
+    heating the fast mode violently and crashing classic RESPA-BAOAB.
+    Crucially, because the curl force breaks detailed balance, the stationary
+    distribution depends on the TRUE friction `gamma`: naively increasing the
+    effective friction will distort the stationary distribution of q_s.
 
     [WHAT THE SCORE MEASURES]
     The candidate's samples of q_s are compared against a converged reference
     distribution with the 1-Wasserstein distance, after subtracting the
-    sampling-noise floor of the run. The reported `excess` is therefore the
-    PHYSICAL error: 0 means perfect, larger means the slow-coordinate
-    distribution is wrong. `temp_err` is the relative kinetic-temperature
-    error summed over both degrees of freedom.
+    calibrated exact-step noise floor. The reported `excess` is the PHYSICAL
+    error: 0 means perfect, larger means the slow-coordinate distribution is
+    wrong. `temp_err` is the relative kinetic-temperature error summed over
+    both degrees of freedom, and `fast_err` is the relative error in fast-mode
+    spread sqrt(<q_f^2>).
 
     [MATHEMATICAL DIRECTIONS YOU MAY EXPLORE]
-    - Different operator splitting orders and multi-stage weights
-      (BAOAB / OBABO / g-BAOAB / ABBA / Bussi-Parrinello variants), including
-      asymmetric treatment of the slow and fast degrees of freedom.
-    - Applying the CHEAP force's coupling back-reaction (-lam q_s) inside the
-      inner loop so the slow coordinate is corrected at fast resolution. This
-      is usually the key idea: the slow coordinate no longer feels a stale,
-      aliased fast force.
-    - Generalised Langevin dynamics (GLE) auxiliary momentum variables with a
-      memory kernel, giving effective friction and a controllable coupling
-      strength.
-    - Mollified / smoothed impulses, low-pass filtering of the slow force, or
-      a low-order rational approximation of the response to the fast
-      oscillation (e.g. a RESPA-like mollified impulse).
-    - Momentum reflection, adaptive damping, or a mild global energy
-      correction that removes the aliased pumping without distorting the
-      stationary distribution.
+    - Time-reversible MOLLIFIED IMPULSE methods (Garcia-Archilla, Sanz-Serna,
+      Skeel / Ma, Izaguirre, Skeel): evaluate `slow_force_fn` at a symmetrically
+      time-averaged / mollified position q_bar obtained by short cheap
+      `fast_force_fn` integration (within the fast-force budget), optionally
+      paired with a symmetric filter / Jacobian projection so resonant harmonics
+      around omega_f * dt ~ pi are cancelled without distorting slow dynamics.
+    - Multi-stage / symmetric operator splittings (BAOAB / OBABO / g-BAOAB /
+      midpoint outer splittings) that keep exact effective friction `gamma`
+      while attenuating fast-channel impulse amplification.
+    - Frequency-selective / colored-noise or Generalised Langevin (GLE)
+      auxiliary momentum variables that damp only high-frequency resonant
+      pumping while leaving slow-coordinate dynamics at the true friction gamma.
+    - Low-order rational / finite-difference probing of the local fast response
+      via `fast_force_fn` to filter or precondition the slow impulse on the fast
+      coordinate without hard-coding any system parameters.
 
     [STRICT RED LINES]
     - Never hard-code the potential, the frequency omega_f, the coupling lam,
@@ -146,4 +150,4 @@ evaluator:
                                   # would demand an evaluate_stage1() function
   timeout: 300                   # one evaluation = 12 run points, ~5 s
   max_retries: 2
-  parallel_evaluations: 4
+  parallel_evaluations: 2        # 4 concurrent calls caused magpie/upstream timeouts

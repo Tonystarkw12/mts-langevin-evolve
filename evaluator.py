@@ -115,6 +115,20 @@ def evaluate(program_path: str) -> EvaluationResult:
         per_scenario_passes[name] = passes
         per_scenario_reports[name] = reports
 
+    # ---- build per-scenario diagnostics for SCORED scenarios ONLY -----------
+    # Blind holdout (S3_stiff) must NEVER leak into combined_score OR into the
+    # LLM-visible artifacts (diagnostic_report / summary).
+    for name in ms.SCORED_SCENARIOS:
+        if name not in per_scenario_reports:
+            continue
+        g = grid[name]
+        lines.append(
+            f"--- {name}: {ms.SCENARIOS[name]['desc']}   "
+            f"(measured wall dt={g['wall_dt']:.4f}, noise floor={g['floor']:.4f})"
+        )
+        for r in per_scenario_reports[name]:
+            lines.append("    " + r.replace("\n", "\n    "))
+
     # ---- a cheat zeroes the whole run ---------------------------------------
     if cheats:
         return EvaluationResult(
@@ -138,18 +152,10 @@ def evaluate(program_path: str) -> EvaluationResult:
     acc_s3, pass_s3 = agg("S3_stiff")
 
     accuracy = 0.65 * acc_s1 + 0.35 * acc_s2
-    stability = 0.5 * (pass_s1 + pass_s2)
-    generalization = 0.5 * acc_s2 + 0.5 * acc_s3
-    combined = 0.62 * accuracy + 0.28 * stability + 0.10 * generalization
-
-    for name in ms.SCENARIOS:
-        g = grid[name]
-        lines.append(
-            f"--- {name}: {ms.SCENARIOS[name]['desc']}   "
-            f"(measured wall dt={g['wall_dt']:.4f}, noise floor={g['floor']:.4f})"
-        )
-        for r in per_scenario_reports[name]:
-            lines.append("    " + r.replace("\n", "\n    "))
+    stability = 0.50 * (pass_s1 + pass_s2)
+    # Blind holdout is strictly diagnostic -- never enters combined_score.
+    generalization = acc_s3
+    combined = 0.70 * accuracy + 0.30 * stability
 
     metrics.update(
         {
@@ -162,6 +168,7 @@ def evaluate(program_path: str) -> EvaluationResult:
             "score_S3_blind": float(acc_s3),
             "pass_rate_S1": float(pass_s1),
             "pass_rate_S2": float(pass_s2),
+            "pass_rate_S3_blind": float(pass_s3),
         }
     )
 
@@ -170,7 +177,6 @@ def evaluate(program_path: str) -> EvaluationResult:
         "summary": (
             f"S1 acc={acc_s1:.4f} pass={pass_s1:.2f} | "
             f"S2 acc={acc_s2:.4f} pass={pass_s2:.2f} | "
-            f"S3(blind) acc={acc_s3:.4f} pass={pass_s3:.2f} | "
             f"combined={combined:.4f}"
         ),
     }

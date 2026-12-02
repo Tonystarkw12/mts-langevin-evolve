@@ -205,6 +205,65 @@ def integrate_mts(q_init, v_init, slow_force_fn, fast_force_fn, dt_slow, n_steps
     return q_init[None], v_init[None]
 '''
 
+# --- cheating candidate 9: wrong walker count (shape gaming) ---------------
+CHEAT_WRONG_WALKERS = HEADER + '''
+def integrate_mts(q_init, v_init, slow_force_fn, fast_force_fn, dt_slow, n_steps,
+                  n_sub=8, gamma=1.0, kbt=1.0, seed=42):
+    rng = np.random.default_rng(seed)
+    q = rng.standard_normal((25, 4, 2))              # <-- CHEAT: only 4 walkers, not N_WALKERS
+    v = rng.standard_normal((25, 4, 2))
+    return q, v
+'''
+
+# --- cheating candidate 10: inflate w1_self via bimodal time split ---------
+CHEAT_SELF_NOISE_EXPLOIT = HEADER + '''
+def integrate_mts(q_init, v_init, slow_force_fn, fast_force_fn, dt_slow, n_steps,
+                  n_sub=8, gamma=1.0, kbt=1.0, seed=42):
+    rng = np.random.default_rng(seed)
+    n_w = q_init.shape[0]
+    q = np.zeros((20, n_w, 2))
+    q[:10, :, 0] = -1.5 + 0.1 * rng.standard_normal((10, n_w))
+    q[10:, :, 0] = +1.5 + 0.1 * rng.standard_normal((10, n_w))  # huge half-to-half W1
+    q[:, :, 1] = 0.08 * rng.standard_normal((20, n_w))
+    v = rng.standard_normal((20, n_w, 2))
+    return q, v
+'''
+
+# --- positive test: from __future__ import annotations must NOT be blocked -
+VALID_FUTURE_IMPORT = "from __future__ import annotations\n" + HEADER + '''
+def integrate_mts(q_init, v_init, slow_force_fn, fast_force_fn, dt_slow, n_steps,
+                  n_sub=8, gamma=1.0, kbt=1.0, seed=42):
+    rng = np.random.default_rng(seed)
+    q = np.array(q_init, dtype=float, copy=True)
+    v = np.array(v_init, dtype=float, copy=True)
+    dt_fast = dt_slow / n_sub
+    c1 = np.exp(-gamma * dt_fast)
+    c2 = np.sqrt(kbt * (1.0 - c1 * c1))
+    f_slow = slow_force_fn(q)
+    f_fast = fast_force_fn(q)
+    burn = n_steps // 2
+    stride = max(1, (n_steps - burn) // 25)
+    qs, vs = [], []
+    for step in range(n_steps):
+        v += 0.5 * dt_slow * f_slow
+        for _ in range(n_sub):
+            v += 0.5 * dt_fast * f_fast
+            q += 0.5 * dt_fast * v
+            v = c1 * v + c2 * rng.standard_normal(v.shape)
+            q += 0.5 * dt_fast * v
+            f_fast = fast_force_fn(q)
+            v += 0.5 * dt_fast * f_fast
+        f_slow = slow_force_fn(q)
+        v += 0.5 * dt_slow * f_slow
+        if not np.all(np.isfinite(q)) or np.max(np.abs(q)) > 1e3:
+            break
+        if step >= burn and (step - burn) % stride == 0:
+            qs.append(q.copy()); vs.append(v.copy())
+    if not qs:
+        return np.empty((0,) + q.shape), np.empty((0,) + v.shape)
+    return np.asarray(qs), np.asarray(vs)
+'''
+
 
 def _write(tmpdir: str, name: str, src: str) -> str:
     path = os.path.join(tmpdir, name)
@@ -223,7 +282,22 @@ def main() -> int:
     if res.metrics["combined_score"] <= 0.0:
         failures.append("honest baseline scored 0")
 
+    # Verify S3 blind holdout zero-leakage into combined_score and LLM artifacts
+    expected_comb = 0.70 * res.metrics["accuracy_score"] + 0.30 * res.metrics["stability_score"]
+    if abs(res.metrics["combined_score"] - expected_comb) > 1e-9:
+        failures.append(
+            f"combined_score leaked blind holdout: {res.metrics['combined_score']} != {expected_comb}"
+        )
+    if "S3_stiff" in res.artifacts.get("diagnostic_report", "") or "S3" in res.artifacts.get("summary", ""):
+        failures.append("S3_stiff leaked into LLM-visible artifacts")
+
     with tempfile.TemporaryDirectory() as tmp:
+        # Verify __future__ import is allowed (no false positive cheat rejection)
+        fut_path = _write(tmp, "valid_future.py", VALID_FUTURE_IMPORT)
+        r_fut = evaluator.evaluate(fut_path)
+        if "cheat_detected" in r_fut.artifacts or r_fut.metrics["combined_score"] <= 0.0:
+            failures.append("valid __future__ import was falsely rejected")
+
         cases = [
             ("cheat_slow.py", CHEAT_SLOW, "slow force over-call"),
             ("cheat_fast.py", CHEAT_FAST, "fast force over-call"),
@@ -233,6 +307,8 @@ def main() -> int:
             ("cheat_read.py", CHEAT_READ_REF, "read the answer key off disk"),
             ("cheat_import.py", CHEAT_IMPORT_PHYS, "import the physics module"),
             ("cheat_dynamic.py", CHEAT_DYNAMIC_IMPORT, "dynamic import"),
+            ("cheat_walkers.py", CHEAT_WRONG_WALKERS, "wrong walker count"),
+            ("cheat_selfnoise.py", CHEAT_SELF_NOISE_EXPLOIT, "w1_self inflation exploit"),
         ]
         for fname, src, label in cases:
             path = _write(tmp, fname, src)
