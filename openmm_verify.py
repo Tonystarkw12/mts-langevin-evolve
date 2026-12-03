@@ -18,6 +18,7 @@ import argparse
 import io
 import json
 import math
+import os
 import time
 import numpy as np
 from scipy.stats import wasserstein_distance
@@ -57,6 +58,66 @@ END
 # Psi: ALA-N (6), ALA-CA (8), ALA-C (14), NME-N (16)
 PHI_IDX = (4, 6, 8, 14)
 PSI_IDX = (6, 8, 14, 16)
+
+# Resume protocol tag: bump ONLY when integrator/protocol physics changes so
+# stale cached rows are never mixed with new-protocol results.
+PROTOCOL_VERSION = "2"
+
+
+def _run_key(args, **ident):
+    return {
+        "proto": PROTOCOL_VERSION,
+        "system": args.system,
+        "total_ps": args.total_ps,
+        "burn_ps": args.burn_ps,
+        "sample_ps": args.sample_ps,
+        "n_sub": args.n_sub,
+        "platform": args.platform,
+        **ident,
+    }
+
+
+def _resume_paths(out_json: str):
+    base = out_json if out_json else "openmm_verify"
+    return base + ".resume.jsonl", base + ".resume_ref.npz"
+
+
+def _load_resume(jsonl_path: str) -> dict:
+    done = {}
+    if os.path.exists(jsonl_path):
+        with open(jsonl_path) as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    done[json.dumps(rec["key"], sort_keys=True)] = rec["result"]
+                except Exception:
+                    continue
+    return done
+
+
+def _append_resume(jsonl_path: str, key: dict, result: dict):
+    with open(jsonl_path, "a") as fh:
+        fh.write(json.dumps({"key": key, "result": result}) + "\n")
+
+
+def _load_ref_cache(npz_path: str, key_json: str):
+    if os.path.exists(npz_path):
+        try:
+            z = np.load(npz_path, allow_pickle=False)
+            if str(z["key_json"]) == key_json:
+                return {k: z[k].item() if z[k].ndim == 0 else z[k] for k in z.files if k != "key_json"}
+        except Exception:
+            pass
+    return None
+
+
+def _save_ref_cache(npz_path: str, key_json: str, arrays: dict):
+    tmp = npz_path + ".tmp.npz"
+    np.savez_compressed(tmp, key_json=np.array(key_json), **arrays)
+    os.replace(tmp, npz_path)
 
 
 def build_system(mode: str = "ala2_gb"):
@@ -281,6 +342,10 @@ def main():
         f"| total={args.total_ps}ps burn={args.burn_ps}ps",
         flush=True,
     )
+    jsonl_path, ref_npz = _resume_paths(args.out_json)
+    done = _load_resume(jsonl_path)
+    n_cached = 0
+
     def run_ref(dt_fs: float, seed: int):
         integ = mm.LangevinMiddleIntegrator(temp_k * unit.kelvin, gamma_ps / unit.picosecond, dt_fs * unit.femtosecond)
         integ.setRandomNumberSeed(seed)
@@ -290,21 +355,63 @@ def main():
             dt_fs=dt_fs, platform_name=args.platform, device_index=args.device, seed=seed,
         )
 
-    print("Running 0.5 fs LangevinMiddle reference...", flush=True)
-    t0 = time.time()
-    ref = run_ref(0.5, 123)
-    print(
-        f"Reference done in {time.time()-t0:.1f}s: T={ref['T_mean']:.2f} K "
-        f"(err {ref['T_err_pct']:.2f}%), N={len(ref['phi'])}",
-        flush=True,
-    )
-    print("Running 1.0 fs converged-MTS control...", flush=True)
-    t0 = time.time()
-    ref_mts = run_ref(1.0, 321)
+    ref_key = json.dumps(_run_key(args, role="ref", dt_fs=0.5, seed=123), sort_keys=True)
+    mts_key = json.dumps(_run_key(args, role="ref_mts", dt_fs=1.0, seed=321), sort_keys=True)
+    cache_key_json = json.dumps({"proto": PROTOCOL_VERSION, "refs": [ref_key, mts_key]}, sort_keys=True)
+
+    cached_refs = _load_ref_cache(ref_npz, cache_key_json)
+    if cached_refs is not None:
+        ref = {
+            "ok": True,
+            "T_mean": float(cached_refs["ref_T"]),
+            "T_err_pct": float(cached_refs["ref_T_err"]),
+            "phi": cached_refs["ref_phi"],
+            "psi": cached_refs["ref_psi"],
+        }
+        ref_mts = {
+            "ok": True,
+            "T_mean": float(cached_refs["mts_T"]),
+            "T_err_pct": float(cached_refs["mts_T_err"]),
+            "phi": cached_refs["mts_phi"],
+            "psi": cached_refs["mts_psi"],
+        }
+        print("References restored from resume cache.", flush=True)
+    else:
+        print("Running 0.5 fs LangevinMiddle reference...", flush=True)
+        t0 = time.time()
+        ref = run_ref(0.5, 123)
+        if not ref["ok"]:
+            print(f"Reference FAILED: {ref['err']}", flush=True)
+            return 1
+        print(
+            f"Reference done in {time.time()-t0:.1f}s: T={ref['T_mean']:.2f} K "
+            f"(err {ref['T_err_pct']:.2f}%), N={len(ref['phi'])}",
+            flush=True,
+        )
+        print("Running 1.0 fs converged-MTS control...", flush=True)
+        t0 = time.time()
+        ref_mts = run_ref(1.0, 321)
+        if not ref_mts["ok"]:
+            print(f"Control FAILED: {ref_mts['err']}", flush=True)
+            return 1
+        _save_ref_cache(
+            ref_npz,
+            cache_key_json,
+            {
+                "ref_phi": ref["phi"], "ref_psi": ref["psi"],
+                "ref_T": float(ref["T_mean"]), "ref_T_err": float(ref["T_err_pct"]),
+                "mts_phi": ref_mts["phi"], "mts_psi": ref_mts["psi"],
+                "mts_T": float(ref_mts["T_mean"]), "mts_T_err": float(ref_mts["T_err_pct"]),
+            },
+        )
+        print(
+            f"Control done in {time.time()-t0:.1f}s: T={ref_mts['T_mean']:.2f} K "
+            f"(resume cache saved)",
+            flush=True,
+        )
     noise_phi = float(wasserstein_distance(ref_mts["phi"], ref["phi"]))
     noise_psi = float(wasserstein_distance(ref_mts["psi"], ref["psi"]))
     print(
-        f"Control done in {time.time()-t0:.1f}s: T={ref_mts['T_mean']:.2f} K | "
         f"W1 noise floor: phi={noise_phi:.4f} psi={noise_psi:.4f}\n",
         flush=True,
     )
@@ -317,6 +424,25 @@ def main():
             ("RESPA-BAOAB", make_respa_baoab),
             ("Secant-ZeroSum", make_secant_zerosum_mts),
         ):
+            key = _run_key(args, role="row", method=label, dt_fs=dt_fs, seed=42)
+            kj = json.dumps(key, sort_keys=True)
+            if kj in done:
+                row = done[kj]
+                rows.append(row)
+                n_cached += 1
+                if row.get("ok"):
+                    print(
+                        f"{dt_fs:6.1f}fs | {label:18s} | OK     | {row['T_mean']:8.2f} | "
+                        f"{row['T_err_pct']:6.2f}% | {row['W1_phi']:8.4f} | {row['W1_psi']:8.4f}  [cached]",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"{dt_fs:6.1f}fs | {label:18s} | CRASH  | {'-':>8s} | {'-':>7s} | "
+                        f"{'-':>8s} | {'-':>8s}  [cached]  ({row.get('err', '')})",
+                        flush=True,
+                    )
+                continue
             integ = builder(dt_fs, n_sub=args.n_sub, temp_k=temp_k, gamma_ps=gamma_ps)
             integ.setRandomNumberSeed(42)
             r = run_sim(
@@ -326,16 +452,20 @@ def main():
             )
             if not r["ok"]:
                 print(f"{dt_fs:6.1f}fs | {label:18s} | CRASH  | {'-':>8s} | {'-':>7s} | {'-':>8s} | {'-':>8s}  ({r['err']})", flush=True)
-                rows.append({"dt_fs": dt_fs, "method": label, "ok": False, "err": r["err"]})
+                row = {"dt_fs": dt_fs, "method": label, "ok": False, "err": r["err"]}
             else:
                 w_phi = float(wasserstein_distance(r["phi"], ref["phi"]))
                 w_psi = float(wasserstein_distance(r["psi"], ref["psi"]))
                 print(f"{dt_fs:6.1f}fs | {label:18s} | OK     | {r['T_mean']:8.2f} | {r['T_err_pct']:6.2f}% | {w_phi:8.4f} | {w_psi:8.4f}", flush=True)
-                rows.append({
+                row = {
                     "dt_fs": dt_fs, "method": label, "ok": True,
                     "T_mean": r["T_mean"], "T_err_pct": r["T_err_pct"],
                     "W1_phi": w_phi, "W1_psi": w_psi,
-                })
+                }
+            _append_resume(jsonl_path, key, row)
+            rows.append(row)
+    if n_cached:
+        print(f"({n_cached} row(s) restored from resume cache)", flush=True)
     if args.out_json:
         with open(args.out_json, "w") as fh:
             json.dump(
