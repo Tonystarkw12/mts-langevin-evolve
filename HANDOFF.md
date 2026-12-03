@@ -26,7 +26,9 @@ r-RESPA/BAOAB 共振爆炸的外层步长下仍物理正确，且在**非保守�
 | 基线（第 0 代）自检 | ✅ `combined_score = 0.3065`（S1=0.2204 pass=0.50, S2=0.2293 pass=0.50, S3盲=0.2259 pass=0.50）；6 行黑盒 Long-Average Mollified Impulse 金丝雀达 `0.5755`（pass=1.00/1.00/1.00，S3盲=0.4787） |
 | 防作弊闸门 | ✅ 10 个负向测试 + `__future__` 正向测试 + S3 零泄露断言全过（`python test_gates.py`） |
 | 模型接线 + 200 代 Round 1 进化 | ✅ **已完成并归档**（`stepcode/step-5` 80% + `copilot/gpt-4.1` 20%，56 分钟完成 200 代；最高 `combined=0.9286`, `S3_blind=0.8729`；5 种子公平 `stride=25` 下 `Isl1_CV=0.8593` / `Isl3_IMID=0.8572` 均大幅超越 Mollified `0.5996` 与 RESPA `0.3328`）。详见 [`RESULTS_RUN1.md`](./RESULTS_RUN1.md) 与 [`results/run1_20261202_ckpt200/`](./results/run1_20261202_ckpt200/) |
-| Round 2 攻关（非线性刚度 + 单轨迹 + OpenMM） | ❌ 待启动（详见 `RESULTS_RUN1.md` 第 5 节） |
+| Round 2 攻关（非线性刚度 + 单轨迹 + OpenMM） | ✅ **已完成并归档**（2026-12-03：非线性场景 + 公平 stride + O(N) 闸门，5 种子 0.8092，见 `results/run2_20261202_ckpt200/` → `run2_20261203_ckpt200/`） |
+| OpenMM 真实 MD 验货 | ✅ **已完成，负结果定案**（GB 墙在 ~10fs 双控温结构均 crash；Secant 机制不迁移；TIP3P 约束构型无硬墙但渐冷。见 [`RESULTS_OPENMM.md`](./RESULTS_OPENMM.md)） |
+| **项目状态** | 🗄️ **已归档**（2026-12-03 tony 定案：定位为数学方法探索 + 负结果案例，仅存 GitHub，不投论文、不再开 Round 3） |
 
 **本次会话最大成果**：选定了可用的模型并验证了预算。推理模型
 （spark-x2.6、deepseek-v4.1-flash）**全部不可用**，`deepseek-v4-flash` +

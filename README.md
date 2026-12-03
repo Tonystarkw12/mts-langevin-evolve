@@ -16,6 +16,26 @@ coordinate.
 
 ---
 
+## Results & final status (2026-12-03, archived)
+
+Two evolution rounds were completed against this benchmark, then the winners
+were transferred to real all-atom MD via OpenMM `CustomIntegrator`s. The
+project is now **archived as a negative-result / methodology case study**.
+
+| Stage | Outcome |
+|---|---|
+| **Round 1** (200 iters) | Two new algorithm families: **IMID-RLS** (midpoint-secant RLS local Jacobian + OBABO) and **CV-RESPA** (online ridge-regression zero-sum force re-splitting). Best `combined=0.9286`, blind holdout `0.8729`; fair-stride 5-seed mean **0.857** vs Mollified-Impulse 0.600 / RESPA 0.333. See [`RESULTS_RUN1.md`](./RESULTS_RUN1.md). |
+| **Round 2** (200 iters) | Benchmark upgraded: **nonlinear state-dependent stiffness** (scored + blind), **fair stride lock**, **strict single-trajectory O(N) gate** (auto-detects cross-walker pooling). Winner: per-walker diagonal-secant zero-sum splitting, 5-seed **0.809**, all 5 scenarios pass. See [`results/run2_20261203_ckpt200/`](./results/run2_20261203_ckpt200/). |
+| **OpenMM verification** | **Honest negative result.** The evolved mechanism does **not** transfer to all-atom MD: it overheats on GB alanine (2–8 fs, 433→690 K→crash) and collapses on TIP3P water (≥4 fs, W1 ≫ noise floor) while plain RESPA-BAOAB stays stable. The real MTS wall was mapped: unconstrained all-atom systems crash at **~10 fs ≈ π/ω_OH in both thermostat structures**; constrained production systems show no hard wall but a progressive KE deficit ≥4 fs. See [`RESULTS_OPENMM.md`](./RESULTS_OPENMM.md). |
+
+**Takeaway**: AI evolution finds genuine mechanisms on a simplified surrogate,
+but overfits the surrogate's structural assumptions (separable linear fast
+stiffness, ~19% stiffness ratio vs ~1–5% in real MD, no cross-DOF coupling).
+Cross-system transfer requires falsifying each surrogate assumption — that
+process, and the wall map above, are the lasting contributions here.
+
+---
+
 ## Quick start
 
 ```bash
