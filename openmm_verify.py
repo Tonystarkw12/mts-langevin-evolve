@@ -120,6 +120,37 @@ def _save_ref_cache(npz_path: str, key_json: str, arrays: dict):
     os.replace(tmp, npz_path)
 
 
+def pick_free_gpu() -> str:
+    """Pick the freest NVIDIA GPU index (least memory used, then least busy).
+
+    Falls back to "0" when nvidia-smi is unavailable or returns nothing.
+    """
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,memory.used,utilization.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout
+        gpus = []
+        for line in out.strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) == 3:
+                gpus.append((int(parts[0]), int(parts[1]), int(parts[2])))
+        if not gpus:
+            return "0"
+        gpus.sort(key=lambda g: (g[1], g[2]))
+        return str(gpus[0][0])
+    except Exception:
+        return "0"
+
+
 def build_system(mode: str = "ala2_gb"):
     pdb = app.PDBFile(io.StringIO(ALA2_PDB))
     if mode == "ala2_tip3p":
@@ -250,6 +281,42 @@ def make_secant_zerosum_mts(dt_slow_fs: float, n_sub: int, temp_k: float, gamma_
     return integ
 
 
+def make_respa_outer_ou(dt_slow_fs: float, n_sub: int, temp_k: float, gamma_ps: float) -> mm.CustomIntegrator:
+    """Impulse-style r-RESPA with thermostat ONLY on the outer step.
+
+    Tests whether the classic MTS resonance wall exists in real MD when the
+    inner loop is NOT re-randomised every substep (i.e. no per-substep OU
+    masking): outer O-half + inner velocity-Verlet x n_sub + outer O-half.
+    This is the structure where the literature reports 2-4 fs MTS blowups.
+    """
+    dt_slow = dt_slow_fs * 1e-3  # ps
+    dt_fast = dt_slow / n_sub
+    kbt = (unit.MOLAR_GAS_CONSTANT_R * temp_k * unit.kelvin).value_in_unit(unit.kilojoule_per_mole)
+    c1 = math.exp(-gamma_ps * dt_slow)
+    c2 = math.sqrt(kbt * (1.0 - c1 * c1))
+
+    integ = mm.CustomIntegrator(dt_slow * unit.picosecond)
+    integ.addGlobalVariable("c1", c1)
+    integ.addGlobalVariable("c2", c2)
+    integ.addGlobalVariable("dt_slow", dt_slow)
+    integ.addGlobalVariable("dt_fast", dt_fast)
+
+    integ.addUpdateContextState()
+    integ.addComputePerDof("v", "c1*v + c2*gaussian/sqrt(m)")
+    integ.addConstrainVelocities()
+    integ.addComputePerDof("v", "v + 0.5*dt_slow*f1/m")
+    for _ in range(n_sub):
+        integ.addComputePerDof("v", "v + 0.5*dt_fast*f0/m")
+        integ.addComputePerDof("x", "x + 0.5*dt_fast*v")
+        integ.addConstrainPositions()
+        integ.addComputePerDof("x", "x + 0.5*dt_fast*v")
+        integ.addConstrainPositions()
+        integ.addComputePerDof("v", "v + 0.5*dt_fast*f0/m")
+    integ.addComputePerDof("v", "v + 0.5*dt_slow*f1/m")
+    integ.addConstrainVelocities()
+    return integ
+
+
 def dihedral(pos_nm: np.ndarray, idx: tuple[int, int, int, int]) -> float:
     p0, p1, p2, p3 = pos_nm[idx[0]], pos_nm[idx[1]], pos_nm[idx[2]], pos_nm[idx[3]]
     b0 = -1.0 * (p1 - p0)
@@ -325,7 +392,7 @@ def main():
     ap = argparse.ArgumentParser(description="OpenMM CustomIntegrator verification for Secant Zero-Sum MTS")
     ap.add_argument("--system", choices=["ala2_gb", "ala2_tip3p"], default="ala2_gb")
     ap.add_argument("--platform", choices=["CUDA", "CPU", "OpenCL"], default="CUDA")
-    ap.add_argument("--device", default="0", help="CUDA/OpenCL DeviceIndex")
+    ap.add_argument("--device", default="auto", help="CUDA/OpenCL DeviceIndex, or 'auto' to pick the freest GPU")
     ap.add_argument("--total-ps", type=float, default=200.0)
     ap.add_argument("--burn-ps", type=float, default=20.0)
     ap.add_argument("--sample-ps", type=float, default=0.2)
@@ -333,13 +400,16 @@ def main():
     ap.add_argument("--out-json", default="", help="Optional path to save summary JSON")
     args = ap.parse_args()
 
+    device = pick_free_gpu() if args.device == "auto" else args.device
+    args.device = device
+
     top, positions, system = build_system(args.system)
     temp_k = 300.0
     gamma_ps = 2.0
 
     print(
         f"System={args.system} ({top.getNumAtoms()} atoms) | Platform={args.platform} "
-        f"| total={args.total_ps}ps burn={args.burn_ps}ps",
+        f"| device={args.device} | total={args.total_ps}ps burn={args.burn_ps}ps",
         flush=True,
     )
     jsonl_path, ref_npz = _resume_paths(args.out_json)
