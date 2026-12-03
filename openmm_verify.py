@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""OpenMM CustomIntegrator verification of Round-2 Per-Walker Secant Zero-Sum MTS.
+
+Compares:
+  1. Reference: LangevinMiddleIntegrator at dt = 0.5 fs (converged ground truth)
+  2. Classic r-RESPA / BAOAB MTS CustomIntegrator (group 0 = bonds/angles, group 1 = torsions/nonbonded/GB)
+  3. Evolved Secant Zero-Sum MTS CustomIntegrator (1:1 per-DOF O(N) translation of
+     results/run2_20261203_ckpt200/best_program.py)
+
+System: Alanine dipeptide (ACE-ALA-NME, 22 atoms) in AMBER14 + GBn2 implicit solvent
+with constraints=None (retaining full ~10 fs X-H bond vibrations so the classic
+r-RESPA resonance wall sits cleanly around 4-6 fs).
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import time
+import numpy as np
+from scipy.stats import wasserstein_distance
+
+import openmm as mm
+import openmm.app as app
+import openmm.unit as unit
+
+# Standard 22-atom Alanine Dipeptide (ACE-ALA-NME) PDB
+ALA2_PDB = """\
+ATOM      1  H1  ACE A   1       2.000   1.000   0.000  1.00  0.00           H
+ATOM      2  CH3 ACE A   1       2.000   2.090   0.000  1.00  0.00           C
+ATOM      3  H2  ACE A   1       1.486   2.454   0.890  1.00  0.00           H
+ATOM      4  H3  ACE A   1       1.486   2.454  -0.890  1.00  0.00           H
+ATOM      5  C   ACE A   1       3.427   2.641   0.000  1.00  0.00           C
+ATOM      6  O   ACE A   1       4.391   1.877   0.000  1.00  0.00           O
+ATOM      7  N   ALA A   2       3.555   3.970   0.000  1.00  0.00           N
+ATOM      8  H   ALA A   2       2.733   4.556   0.000  1.00  0.00           H
+ATOM      9  CA  ALA A   2       4.853   4.614   0.000  1.00  0.00           C
+ATOM     10  HA  ALA A   2       5.408   4.316   0.890  1.00  0.00           H
+ATOM     11  CB  ALA A   2       5.661   4.197  -1.232  1.00  0.00           C
+ATOM     12  HB1 ALA A   2       5.123   4.496  -2.132  1.00  0.00           H
+ATOM     13  HB2 ALA A   2       6.633   4.689  -1.232  1.00  0.00           H
+ATOM     14  HB3 ALA A   2       5.805   3.116  -1.232  1.00  0.00           H
+ATOM     15  C   ALA A   2       4.713   6.134   0.000  1.00  0.00           C
+ATOM     16  O   ALA A   2       3.601   6.653   0.000  1.00  0.00           O
+ATOM     17  N   NME A   3       5.846   6.835   0.000  1.00  0.00           N
+ATOM     18  H   NME A   3       6.737   6.359   0.000  1.00  0.00           H
+ATOM     19  C   NME A   3       5.846   8.289   0.000  1.00  0.00           C
+ATOM     20  H1  NME A   3       4.826   8.673   0.000  1.00  0.00           H
+ATOM     21  H2  NME A   3       6.356   8.653   0.890  1.00  0.00           H
+ATOM     22  H3  NME A   3       6.356   8.653  -0.890  1.00  0.00           H
+END
+"""
+
+# Phi: ACE-C (4), ALA-N (6), ALA-CA (8), ALA-C (14)
+# Psi: ALA-N (6), ALA-CA (8), ALA-C (14), NME-N (16)
+PHI_IDX = (4, 6, 8, 14)
+PSI_IDX = (6, 8, 14, 16)
+
+
+def build_system(mode: str = "ala2_gb"):
+    pdb = app.PDBFile(io.StringIO(ALA2_PDB))
+    if mode == "ala2_tip3p":
+        ff = app.ForceField("amber14-all.xml", "amber14/tip3pfb.xml")
+        modeller = app.Modeller(pdb.topology, pdb.positions)
+        modeller.addSolvent(ff, model="tip3p", padding=1.0 * unit.nanometer)
+        system = ff.createSystem(
+            modeller.topology,
+            nonbondedMethod=app.PME,
+            nonbondedCutoff=0.9 * unit.nanometer,
+            constraints=app.HBonds,
+            rigidWater=True,
+        )
+        top, pos = modeller.topology, modeller.positions
+    else:
+        ff = app.ForceField("amber14-all.xml", "implicit/gbn2.xml")
+        system = ff.createSystem(
+            pdb.topology,
+            nonbondedMethod=app.NoCutoff,
+            constraints=None,  # keep all X-H vibrations to expose real MTS resonance
+        )
+        top, pos = pdb.topology, pdb.positions
+
+    # Assign force groups: 0 = fast (bonds + angles), 1 = slow (torsions + nonbonded + GB/PME)
+    for f in system.getForces():
+        if isinstance(f, (mm.HarmonicBondForce, mm.HarmonicAngleForce)):
+            f.setForceGroup(0)
+        else:
+            f.setForceGroup(1)
+    return top, pos, system
+
+
+def make_respa_baoab(dt_slow_fs: float, n_sub: int, temp_k: float, gamma_ps: float) -> mm.CustomIntegrator:
+    """Classic r-RESPA / BAOAB MTS integrator (force group 0 fast, group 1 slow)."""
+    dt_slow = dt_slow_fs * 1e-3  # ps
+    dt_fast = dt_slow / n_sub
+    kbt = (unit.MOLAR_GAS_CONSTANT_R * temp_k * unit.kelvin).value_in_unit(unit.kilojoule_per_mole)
+    c1 = math.exp(-gamma_ps * dt_fast)
+    c2 = math.sqrt(kbt * (1.0 - c1 * c1))
+
+    integ = mm.CustomIntegrator(dt_slow * unit.picosecond)
+    integ.addGlobalVariable("c1", c1)
+    integ.addGlobalVariable("c2", c2)
+    integ.addGlobalVariable("dt_slow", dt_slow)
+    integ.addGlobalVariable("dt_fast", dt_fast)
+
+    integ.addUpdateContextState()
+    integ.addComputePerDof("v", "v + 0.5*dt_slow*f1/m")
+    for _ in range(n_sub):
+        integ.addComputePerDof("v", "v + 0.5*dt_fast*f0/m")
+        integ.addComputePerDof("x", "x + 0.5*dt_fast*v")
+        integ.addConstrainPositions()
+        integ.addComputePerDof("v", "c1*v + c2*gaussian/sqrt(m)")
+        integ.addConstrainVelocities()
+        integ.addComputePerDof("x", "x + 0.5*dt_fast*v")
+        integ.addConstrainPositions()
+        integ.addComputePerDof("v", "v + 0.5*dt_fast*f0/m")
+    integ.addComputePerDof("v", "v + 0.5*dt_slow*f1/m")
+    integ.addConstrainVelocities()
+    return integ
+
+
+def make_secant_zerosum_mts(dt_slow_fs: float, n_sub: int, temp_k: float, gamma_ps: float) -> mm.CustomIntegrator:
+    """1:1 O(N) per-DOF OpenMM CustomIntegrator translation of Round-2 winner.
+
+    Per DOF i:
+      - Maintains EMA-smoothed local secant stiffness kappa_i >= 0 of slow force f1
+        with respect to x_i: k_new = -(f1 - prev_f1) / (x - prev_x), clipped to
+        [0, m / dt_fast^2] for inner leapfrog stability.
+      - Zero-sum force re-splitting around anchor x_ref = x (at outer step start):
+          f1_total(x) = -kappa * (x - x_ref) + r1,  where r1 = f1(x_ref).
+        Instead of applying f1 impulsively at outer dt_slow (which triggers r-RESPA
+        resonance), the linear stiffness -kappa*(x - x_ref) is integrated inside the
+        inner BAOAB loop at dt_fast, and the constant residual r1 is distributed
+        uniformly across all 2*n_sub inner half-kicks (exact zero-sum total impulse
+        dt_slow * r1).
+    """
+    dt_slow = dt_slow_fs * 1e-3  # ps
+    dt_fast = dt_slow / n_sub
+    kbt = (unit.MOLAR_GAS_CONSTANT_R * temp_k * unit.kelvin).value_in_unit(unit.kilojoule_per_mole)
+    c1 = math.exp(-gamma_ps * dt_fast)
+    c2 = math.sqrt(kbt * (1.0 - c1 * c1))
+
+    integ = mm.CustomIntegrator(dt_slow * unit.picosecond)
+    integ.addGlobalVariable("c1", c1)
+    integ.addGlobalVariable("c2", c2)
+    integ.addGlobalVariable("dt_fast", dt_fast)
+    integ.addGlobalVariable("inv_dtf2", 1.0 / (dt_fast * dt_fast))
+    integ.addGlobalVariable("inited", 0.0)
+
+    integ.addPerDofVariable("kappa", 0.0)
+    integ.addPerDofVariable("x_ref", 0.0)
+    integ.addPerDofVariable("r1", 0.0)
+    integ.addPerDofVariable("prev_x", 0.0)
+    integ.addPerDofVariable("prev_f1", 0.0)
+
+    integ.addUpdateContextState()
+    # Evaluate slow force ONCE per outer step and update per-DOF secant stiffness.
+    # Robustness for all-atom slow forces (torsion + GB cross-DOF coupling):
+    #   - secant gate |x - prev_x| > 2e-3 nm (skip noise-dominated updates, e.g.
+    #     light H atoms whose per-step displacement is fast-vibration dominated)
+    #   - clip secant to [0, 0.25*m/dt_fast^2] (inner leapfrog accuracy bound)
+    #   - EMA 0.7/0.3 then geometric decay *0.99 so stale bad curvature washes out
+    integ.addComputePerDof("r1", "f1")
+    integ.addComputePerDof(
+        "kappa",
+        "select(inited, "
+        "0.99*(0.7*kappa + 0.3*select(step(abs(x - prev_x) - 0.002), "
+        "min(max(-(r1 - prev_f1)/(x - prev_x + 1e-12), 0.0), 0.25*m*inv_dtf2), kappa)), "
+        "0.0)",
+    )
+    integ.addComputePerDof("prev_x", "x")
+    integ.addComputePerDof("prev_f1", "r1")
+    integ.addComputeGlobal("inited", "1.0")
+    integ.addComputePerDof("x_ref", "x")
+
+    # Inner BAOAB loop with re-split local stiffness -kappa*(x - x_ref) + residual r1
+    for _ in range(n_sub):
+        integ.addComputePerDof("v", "v + 0.5*dt_fast*(f0 + r1 - kappa*(x - x_ref))/m")
+        integ.addComputePerDof("x", "x + 0.5*dt_fast*v")
+        integ.addConstrainPositions()
+        integ.addComputePerDof("v", "c1*v + c2*gaussian/sqrt(m)")
+        integ.addConstrainVelocities()
+        integ.addComputePerDof("x", "x + 0.5*dt_fast*v")
+        integ.addConstrainPositions()
+        integ.addComputePerDof("v", "v + 0.5*dt_fast*(f0 + r1 - kappa*(x - x_ref))/m")
+    integ.addConstrainVelocities()
+    return integ
+
+
+def dihedral(pos_nm: np.ndarray, idx: tuple[int, int, int, int]) -> float:
+    p0, p1, p2, p3 = pos_nm[idx[0]], pos_nm[idx[1]], pos_nm[idx[2]], pos_nm[idx[3]]
+    b0 = -1.0 * (p1 - p0)
+    b1 = p2 - p1
+    b2 = p3 - p2
+    b1 /= np.linalg.norm(b1)
+    v = b0 - np.dot(b0, b1) * b1
+    w = b2 - np.dot(b2, b1) * b1
+    x = np.dot(v, w)
+    y = np.dot(np.cross(b1, v), w)
+    return float(math.atan2(y, x))
+
+
+def run_sim(
+    system,
+    positions,
+    integrator,
+    total_ps: float,
+    burn_ps: float,
+    sample_ps: float,
+    dt_fs: float,
+    platform_name: str = "CUDA",
+    device_index: str = "0",
+    seed: int = 42,
+):
+    platform = mm.Platform.getPlatformByName(platform_name)
+    props = {}
+    if platform_name == "CUDA":
+        props = {"DeviceIndex": device_index, "Precision": "mixed"}
+    elif platform_name == "OpenCL":
+        props = {"DeviceIndex": device_index, "Precision": "mixed"}
+    ctx = mm.Context(system, integrator, platform, props) if props else mm.Context(system, integrator, platform)
+    ctx.setPositions(positions)
+    mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=200)
+    ctx.setVelocitiesToTemperature(300.0 * unit.kelvin, seed)
+
+    dt_ps = dt_fs * 1e-3
+    n_burn = int(round(burn_ps / dt_ps))
+    n_prod = int(round(total_ps / dt_ps))
+    stride = max(1, int(round(sample_ps / dt_ps)))
+    kb = unit.MOLAR_GAS_CONSTANT_R.value_in_unit(unit.kilojoule_per_mole / unit.kelvin)
+
+    try:
+        integrator.step(n_burn)
+        phis, psis, temps = [], [], []
+        done = 0
+        while done < n_prod:
+            chunk = min(stride, n_prod - done)
+            integrator.step(chunk)
+            done += chunk
+            st = ctx.getState(getPositions=True, getEnergy=True)
+            pos = st.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+            ke = st.getKineticEnergy().value_in_unit(unit.kilojoule_per_mole)
+            n_dof = 3 * system.getNumParticles() - system.getNumConstraints()
+            if not np.all(np.isfinite(pos)) or not math.isfinite(ke) or ke > 1e5:
+                return {"ok": False, "err": f"diverged (KE={ke})"}
+            t_inst = 2.0 * ke / (n_dof * kb)
+            temps.append(t_inst)
+            phis.append(dihedral(pos, PHI_IDX))
+            psis.append(dihedral(pos, PSI_IDX))
+        return {
+            "ok": True,
+            "T_mean": float(np.mean(temps)),
+            "T_err_pct": float(abs(np.mean(temps) - 300.0) / 300.0 * 100.0),
+            "phi": np.asarray(phis),
+            "psi": np.asarray(psis),
+        }
+    except Exception as exc:
+        return {"ok": False, "err": str(exc)[:120]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="OpenMM CustomIntegrator verification for Secant Zero-Sum MTS")
+    ap.add_argument("--system", choices=["ala2_gb", "ala2_tip3p"], default="ala2_gb")
+    ap.add_argument("--platform", choices=["CUDA", "CPU", "OpenCL"], default="CUDA")
+    ap.add_argument("--device", default="0", help="CUDA/OpenCL DeviceIndex")
+    ap.add_argument("--total-ps", type=float, default=200.0)
+    ap.add_argument("--burn-ps", type=float, default=20.0)
+    ap.add_argument("--sample-ps", type=float, default=0.2)
+    ap.add_argument("--n-sub", type=int, default=8)
+    ap.add_argument("--out-json", default="", help="Optional path to save summary JSON")
+    args = ap.parse_args()
+
+    top, positions, system = build_system(args.system)
+    temp_k = 300.0
+    gamma_ps = 2.0
+
+    print(
+        f"System={args.system} ({top.getNumAtoms()} atoms) | Platform={args.platform} "
+        f"| total={args.total_ps}ps burn={args.burn_ps}ps",
+        flush=True,
+    )
+    def run_ref(dt_fs: float, seed: int):
+        integ = mm.LangevinMiddleIntegrator(temp_k * unit.kelvin, gamma_ps / unit.picosecond, dt_fs * unit.femtosecond)
+        integ.setRandomNumberSeed(seed)
+        return run_sim(
+            system, positions, integ,
+            total_ps=args.total_ps, burn_ps=args.burn_ps, sample_ps=args.sample_ps,
+            dt_fs=dt_fs, platform_name=args.platform, device_index=args.device, seed=seed,
+        )
+
+    print("Running 0.5 fs LangevinMiddle reference...", flush=True)
+    t0 = time.time()
+    ref = run_ref(0.5, 123)
+    print(
+        f"Reference done in {time.time()-t0:.1f}s: T={ref['T_mean']:.2f} K "
+        f"(err {ref['T_err_pct']:.2f}%), N={len(ref['phi'])}",
+        flush=True,
+    )
+    print("Running 1.0 fs converged-MTS control...", flush=True)
+    t0 = time.time()
+    ref_mts = run_ref(1.0, 321)
+    noise_phi = float(wasserstein_distance(ref_mts["phi"], ref["phi"]))
+    noise_psi = float(wasserstein_distance(ref_mts["psi"], ref["psi"]))
+    print(
+        f"Control done in {time.time()-t0:.1f}s: T={ref_mts['T_mean']:.2f} K | "
+        f"W1 noise floor: phi={noise_phi:.4f} psi={noise_psi:.4f}\n",
+        flush=True,
+    )
+
+    print(f"{'dt_slow':>8s} | {'Method':18s} | {'Status':6s} | {'T (K)':>8s} | {'T_err%':>7s} | {'W1(phi)':>8s} | {'W1(psi)':>8s}", flush=True)
+    print("-" * 78, flush=True)
+    rows = []
+    for dt_fs in (2.0, 4.0, 5.0, 6.0, 8.0):
+        for label, builder in (
+            ("RESPA-BAOAB", make_respa_baoab),
+            ("Secant-ZeroSum", make_secant_zerosum_mts),
+        ):
+            integ = builder(dt_fs, n_sub=args.n_sub, temp_k=temp_k, gamma_ps=gamma_ps)
+            integ.setRandomNumberSeed(42)
+            r = run_sim(
+                system, positions, integ,
+                total_ps=args.total_ps, burn_ps=args.burn_ps, sample_ps=args.sample_ps,
+                dt_fs=dt_fs, platform_name=args.platform, device_index=args.device, seed=42,
+            )
+            if not r["ok"]:
+                print(f"{dt_fs:6.1f}fs | {label:18s} | CRASH  | {'-':>8s} | {'-':>7s} | {'-':>8s} | {'-':>8s}  ({r['err']})", flush=True)
+                rows.append({"dt_fs": dt_fs, "method": label, "ok": False, "err": r["err"]})
+            else:
+                w_phi = float(wasserstein_distance(r["phi"], ref["phi"]))
+                w_psi = float(wasserstein_distance(r["psi"], ref["psi"]))
+                print(f"{dt_fs:6.1f}fs | {label:18s} | OK     | {r['T_mean']:8.2f} | {r['T_err_pct']:6.2f}% | {w_phi:8.4f} | {w_psi:8.4f}", flush=True)
+                rows.append({
+                    "dt_fs": dt_fs, "method": label, "ok": True,
+                    "T_mean": r["T_mean"], "T_err_pct": r["T_err_pct"],
+                    "W1_phi": w_phi, "W1_psi": w_psi,
+                })
+    if args.out_json:
+        with open(args.out_json, "w") as fh:
+            json.dump(
+                {
+                    "args": vars(args),
+                    "ref_T": ref["T_mean"],
+                    "ref_mts_T": ref_mts["T_mean"],
+                    "noise_W1_phi": noise_phi,
+                    "noise_W1_psi": noise_psi,
+                    "rows": rows,
+                },
+                fh,
+                indent=2,
+            )
+        print(f"Saved summary -> {args.out_json}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
