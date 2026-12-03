@@ -65,15 +65,17 @@ REFDATA_ROOT = os.path.join(HERE, ".refdata")
 ACTIVE_POINTER = os.path.join(REFDATA_ROOT, "active.json")
 
 # --------------------------------------------------------------------------
-# scenarios: 2 scored (S1 training + S2 generalization) + 1 blind holdout (S3)
+# scenarios: 3 scored (S1, S2, S4_nonlinear) + 2 blind holdouts (S3, S5_nonlinear)
 # --------------------------------------------------------------------------
 SCENARIOS: Dict[str, dict] = {
     "S1_primary": {
-        "desc": "w_f=12, kappa_c=28, lam=3.0, eps=0.25  (training scenario, scored)",
+        "desc": "w_f=12, kappa_c=28, lam=3.0, eps=0.25  (linear training, scored)",
         "omega_f": 12.0,
         "kappa_c": 28.0,
         "lam": 3.0,
         "eps_nc": 0.25,
+        "nl_mod": 0.0,
+        "nl_cubic": 0.0,
         "a_slow": 1.4,
         "h_slow": 2.6,
         "b_slow": 1.4,
@@ -85,17 +87,47 @@ SCENARIOS: Dict[str, dict] = {
         "kappa_c": 19.0,
         "lam": 2.0,
         "eps_nc": 0.15,
+        "nl_mod": 0.0,
+        "nl_cubic": 0.0,
         "a_slow": 1.4,
         "h_slow": 2.6,
         "b_slow": 1.4,
         "tilt": 0.25,
     },
     "S3_stiff": {
-        "desc": "w_f=20, kappa_c=48, lam=4.0, eps=0.20  (blind holdout, diagnostic only)",
+        "desc": "w_f=20, kappa_c=48, lam=4.0, eps=0.20  (linear blind holdout, diagnostic only)",
         "omega_f": 20.0,
         "kappa_c": 48.0,
         "lam": 4.0,
         "eps_nc": 0.20,
+        "nl_mod": 0.0,
+        "nl_cubic": 0.0,
+        "a_slow": 1.4,
+        "h_slow": 2.6,
+        "b_slow": 1.4,
+        "tilt": 0.25,
+    },
+    "S4_nonlinear": {
+        "desc": "w_f=12, kappa_c=28*(1+0.6tanh(q_s))+60q_f^2, lam=3.0, eps=0.25  (state-dependent stiffness, scored)",
+        "omega_f": 12.0,
+        "kappa_c": 28.0,
+        "lam": 3.0,
+        "eps_nc": 0.25,
+        "nl_mod": 0.6,
+        "nl_cubic": 60.0,
+        "a_slow": 1.4,
+        "h_slow": 2.6,
+        "b_slow": 1.4,
+        "tilt": 0.25,
+    },
+    "S5_nonlinear_blind": {
+        "desc": "w_f=18, kappa_c=42*(1+0.7tanh(q_s))+80q_f^2, lam=3.5, eps=0.20  (nonlinear blind holdout, diagnostic only)",
+        "omega_f": 18.0,
+        "kappa_c": 42.0,
+        "lam": 3.5,
+        "eps_nc": 0.20,
+        "nl_mod": 0.7,
+        "nl_cubic": 80.0,
         "a_slow": 1.4,
         "h_slow": 2.6,
         "b_slow": 1.4,
@@ -103,8 +135,8 @@ SCENARIOS: Dict[str, dict] = {
     },
 }
 
-SCORED_SCENARIOS = ("S1_primary", "S2_soft")
-BLIND_SCENARIOS = ("S3_stiff",)
+SCORED_SCENARIOS = ("S1_primary", "S2_soft", "S4_nonlinear")
+BLIND_SCENARIOS = ("S3_stiff", "S5_nonlinear_blind")
 
 
 def slow_potential(qs: np.ndarray, s: dict) -> np.ndarray:
@@ -161,6 +193,8 @@ def make_forces(name: str) -> Tuple[Callable, Callable, dict]:
     kc = s["kappa_c"]
     lam = s["lam"]
     eps = s["eps_nc"]
+    nl_mod = float(s.get("nl_mod", 0.0))
+    nl_cubic = float(s.get("nl_cubic", 0.0))
     a = s["a_slow"]
     h = s["h_slow"]
     b = s["b_slow"]
@@ -173,16 +207,23 @@ def make_forces(name: str) -> Tuple[Callable, Callable, dict]:
         qf = q[:, 1]
         th_b = np.tanh(b * qs)
         sech2_b = 1.0 - th_b * th_b
+        th_s = np.tanh(qs)
+        sech2_s = 1.0 - th_s * th_s
         sech2_f = 1.0 - np.tanh(qf) ** 2
         fs = (
             -a * qs + 2.0 * h * b * sech2_b * th_b + tilt  # bounded-curvature double well
             - lam * qf                                      # fast-to-slow coupling
-            + eps * np.tanh(qs) * sech2_f                   # curl part, slow coordinate
+            + eps * th_s * sech2_f                          # curl part, slow coordinate
         )
+        if nl_mod != 0.0:
+            # Conservative gradient of 0.5 * kc * nl_mod * tanh(qs) * qf^2
+            fs = fs - 0.5 * kc * nl_mod * sech2_s * (qf ** 2)
         ff = (
-            -kc * qf                                        # slow-on-fast stiffness (resonance driver)
+            -kc * qf * (1.0 + nl_mod * th_s)                # state-dependent slow-on-fast stiffness
             - lam * qs                                      # slow-to-fast bilinear coupling
         )
+        if nl_cubic != 0.0:
+            ff = ff - nl_cubic * (qf ** 3)                  # anharmonic fast stiffness
         return np.stack([fs, ff], axis=-1)
 
     def fast_force(q: np.ndarray) -> np.ndarray:

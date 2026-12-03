@@ -19,22 +19,22 @@ llm:
   api_base: "http://127.0.0.1:3425/v1"
   api_key: "${NEWAPI_API_KEY}"
   models:
-    # Primary: stepcode/step-5 (unlimited quota today; bounded reasoning_effort
-    # keeps reasoning_tokens compact so SEARCH/REPLACE diffs complete cleanly).
-    - name: "stepcode/step-5"
-      weight: 0.55
+    # Primary: zcode/GLM-5.3-Flash at low reasoning_effort (medium timed out on
+    # long evolution prompts; low completes in ~45s with ~2.5k tokens).
+    - name: "zcode/GLM-5.3-Flash"
+      weight: 0.45
       reasoning_effort: "low"
-      max_tokens: 16000
+      max_tokens: 12000
       timeout: 180
-    # Deeper mathematical derivation pass on stepcode/step-5
-    - name: "stepcode/step-5"
+    # Secondary GLM-5.3-Flash route via magpie auto pool
+    - name: "auto/glm-5.3-flash"
       weight: 0.25
-      reasoning_effort: "medium"
-      max_tokens: 24000
-      timeout: 240
-    # Cross-family non-reasoning partner (200 Chat reqs quota; ~40 calls in 200 iters)
+      reasoning_effort: "low"
+      max_tokens: 12000
+      timeout: 180
+    # Cross-family non-reasoning partner (fast & reliable SEARCH/REPLACE diffs)
     - name: "copilot/gpt-4.1"
-      weight: 0.20
+      weight: 0.30
       max_tokens: 8000
       timeout: 120
   temperature: 0.8
@@ -125,6 +125,17 @@ prompt:
       Calling it more scores ZERO.
     - Keep the function signature and return the tuple
       (q_samples, v_samples) with shapes (N_samples, N_walkers, 2).
+      Note: at most 25 evenly-spaced snapshots are used for scoring.
+    - STRICT SINGLE-TRAJECTORY O(N) RULE: each walker MUST evolve completely
+      independently of all other walkers (no cross-walker mean/regression/pooling
+      over axis=0). The evaluator runs an automated N_walkers=1 & zero-noise
+      walker-independence gate; any cross-walker coupling scores ZERO.
+    - NONLINEAR STATE-DEPENDENT STIFFNESS: one scored scenario (S4_nonlinear)
+      has state-dependent fast stiffness kappa_c*(1 + 0.6*tanh(q_s)) + 60*q_f^2
+      whose effective stiffness differs ~3x between the two wells. Global
+      constant stiffness estimates fail there; prefer per-walker local secant /
+      adaptive zero-sum force re-splitting combined with mollified impulse or
+      exact/midpoint symmetric splittings.
     - Pure NumPy, fully vectorised over walkers. No per-walker Python loops.
     - A single evaluation must finish in a few seconds.
     - Do not disable the thermostat, do not freeze velocities, do not shrink

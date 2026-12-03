@@ -88,6 +88,17 @@ def evaluate(program_path: str) -> EvaluationResult:
             artifacts={"error": str(exc), "hint": "run `python make_reference.py` then `python calibrate.py`"},
         )
 
+    # ---- single-trajectory O(N) / walker-independence gate ------------------
+    sw_err = scoring.check_single_walker_independence(program_path)
+    if sw_err:
+        return EvaluationResult(
+            metrics={**metrics, "combined_score": 0.0},
+            artifacts={
+                "cheat_detected": sw_err,
+                "diagnostic_report": f"FAILED single-walker O(N) gate: {sw_err}",
+            },
+        )
+
     per_scenario_scores: dict[str, list[float]] = {}
     per_scenario_passes: dict[str, list[bool]] = {}
     per_scenario_reports: dict[str, list[str]] = {}
@@ -149,12 +160,14 @@ def evaluate(program_path: str) -> EvaluationResult:
 
     acc_s1, pass_s1 = agg("S1_primary")
     acc_s2, pass_s2 = agg("S2_soft")
+    acc_s4, pass_s4 = agg("S4_nonlinear")
     acc_s3, pass_s3 = agg("S3_stiff")
+    acc_s5, pass_s5 = agg("S5_nonlinear_blind")
 
-    accuracy = 0.65 * acc_s1 + 0.35 * acc_s2
-    stability = 0.50 * (pass_s1 + pass_s2)
-    # Blind holdout is strictly diagnostic -- never enters combined_score.
-    generalization = acc_s3
+    accuracy = 0.40 * acc_s1 + 0.25 * acc_s2 + 0.35 * acc_s4
+    stability = (pass_s1 + pass_s2 + pass_s4) / 3.0
+    # Blind holdouts (S3, S5) are strictly diagnostic -- never enter combined_score.
+    generalization = 0.50 * acc_s3 + 0.50 * acc_s5
     combined = 0.70 * accuracy + 0.30 * stability
 
     metrics.update(
@@ -165,10 +178,14 @@ def evaluate(program_path: str) -> EvaluationResult:
             "generalization_score": float(generalization),
             "score_S1": float(acc_s1),
             "score_S2": float(acc_s2),
+            "score_S4_nl": float(acc_s4),
             "score_S3_blind": float(acc_s3),
+            "score_S5_nl_blind": float(acc_s5),
             "pass_rate_S1": float(pass_s1),
             "pass_rate_S2": float(pass_s2),
+            "pass_rate_S4_nl": float(pass_s4),
             "pass_rate_S3_blind": float(pass_s3),
+            "pass_rate_S5_nl_blind": float(pass_s5),
         }
     )
 
@@ -177,6 +194,7 @@ def evaluate(program_path: str) -> EvaluationResult:
         "summary": (
             f"S1 acc={acc_s1:.4f} pass={pass_s1:.2f} | "
             f"S2 acc={acc_s2:.4f} pass={pass_s2:.2f} | "
+            f"S4_nl acc={acc_s4:.4f} pass={pass_s4:.2f} | "
             f"combined={combined:.4f}"
         ),
     }

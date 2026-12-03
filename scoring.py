@@ -62,6 +62,7 @@ EXCESS_GATE = 0.05
 TEMP_GATE = 0.25
 FAST_GATE = 0.25
 MIN_SNAPSHOTS = 10
+MAX_SNAPSHOTS = 25       # fair stride lock: cap snapshots used for W1/T/fast_std
 P_RIGHT_RATIO = 0.5      # barrier crossing: fraction of reference's right-well pop
 
 
@@ -173,6 +174,13 @@ def run_candidate(
     if not np.all(np.isfinite(q_traj)) or not np.all(np.isfinite(v_traj)):
         out["crash"] = "non-finite values in trajectory (diverged)"
         return out
+
+    # Fair stride lock: uniformly subsample to MAX_SNAPSHOTS if the candidate
+    # returned dense frames (e.g. stride=1), eliminating sampling-density gaming.
+    if q_traj.shape[0] > MAX_SNAPSHOTS:
+        idx = np.linspace(0, q_traj.shape[0] - 1, MAX_SNAPSHOTS, dtype=int)
+        q_traj = q_traj[idx]
+        v_traj = v_traj[idx]
 
     half_w = N_WALKERS // 2
     out["qs"] = q_traj[:, :, 0].ravel()
@@ -316,3 +324,86 @@ def evaluate_point(
         res["passed"] = False
         res["report"] = f"dt={dt:.4f}: CHEAT -- {raw['cheat']}"
     return res
+
+
+def check_single_walker_independence(
+    program_path: str,
+    name: str = "S4_nonlinear",
+    dt: float = 0.12,
+    n_steps: int = 30,
+    tol: float = 1e-6,
+) -> Optional[str]:
+    """Verify the integrator is genuinely single-trajectory O(N) (walker-independent).
+
+    1. Must run cleanly with N_walkers=1 (catches pooled estimators that divide
+       by N_walkers-1 or invert cross-walker covariance matrices).
+    2. At zero thermal noise (kbt=0), walker 0's trajectory in N_walkers=1 MUST
+       match walker 0's trajectory inside a batch of N_walkers=8 whose other 7
+       walkers sit at diverse positions. Any discrepancy proves cross-walker
+       pooling/coupling and fails the gate.
+    Returns None if valid, or a short reason string if violated.
+    """
+    try:
+        mod = load_program(program_path)
+        integrate = getattr(mod, "integrate_mts")
+    except sandbox.CandidateRejected as exc:
+        return f"REJECTED by static screen: {'; '.join(exc.reasons)}"
+    except Exception as exc:
+        return f"load failed: {exc}"
+
+    q_single = np.array([[0.85, 0.06]], dtype=float)
+    v_single = np.array([[0.40, -0.35]], dtype=float)
+
+    q_batch = np.array([
+        [0.85, 0.06],
+        [-1.10, -0.12],
+        [-0.80, 0.09],
+        [1.20, -0.08],
+        [0.10, 0.15],
+        [-0.45, -0.05],
+        [0.95, 0.11],
+        [-1.05, 0.04],
+    ], dtype=float)
+    v_batch = np.array([
+        [0.40, -0.35],
+        [-0.60, 0.80],
+        [0.20, -0.50],
+        [-0.30, 0.40],
+        [0.75, 0.10],
+        [-0.15, -0.90],
+        [0.50, 0.25],
+        [-0.40, -0.20],
+    ], dtype=float)
+
+    slow_f1, fast_f1, cnt1 = ms.make_forces(name)
+    slow_f8, fast_f8, cnt8 = ms.make_forces(name)
+    try:
+        qs1, vs1 = integrate(
+            q_single, v_single, slow_f1, fast_f1,
+            dt_slow=dt, n_steps=n_steps, n_sub=N_SUB,
+            gamma=GAMMA, kbt=0.0, seed=777,
+        )
+        qs8, vs8 = integrate(
+            q_batch, v_batch, slow_f8, fast_f8,
+            dt_slow=dt, n_steps=n_steps, n_sub=N_SUB,
+            gamma=GAMMA, kbt=0.0, seed=777,
+        )
+    except Exception as exc:
+        return f"single-walker (N_walkers=1) execution failed: {exc}"
+
+    qs1 = np.asarray(qs1, dtype=float)
+    qs8 = np.asarray(qs8, dtype=float)
+    if qs1.ndim != 3 or qs1.shape[1] != 1 or qs1.shape[-1] != 2 or qs1.shape[0] < 1:
+        return f"bad N_walkers=1 trajectory shape {qs1.shape}"
+    if not np.all(np.isfinite(qs1)) or not np.all(np.isfinite(qs8)):
+        return "non-finite values in single-walker check"
+    if cnt1["slow_calls"] > n_steps + 1 or cnt8["slow_calls"] > n_steps + 1:
+        return "force budget exceeded in single-walker check"
+
+    diff = float(np.max(np.abs(qs1[-1, 0] - qs8[-1, 0])))
+    if diff > tol:
+        return (
+            f"cross-walker coupling detected (max |q_single - q_batch[0]| = {diff:.3e} > {tol:.1e}): "
+            "integrator must be strictly per-walker O(N) without cross-walker pooling"
+        )
+    return None
