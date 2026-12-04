@@ -2,6 +2,16 @@
 
 [English](./README.md) | **简体中文**
 
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](./paper/paper.pdf)
+[![Release](https://img.shields.io/badge/Release-v1.0--paper-blue.svg)](https://github.com/Tonystarkw12/mts-langevin-evolve/releases/tag/v1.0-paper)
+[![Citation](https://img.shields.io/badge/Cite-CITATION.cff-green.svg)](./CITATION.cff)
+
+> **技术报告（英文 PDF）**：*When AI-Evolved Algorithms Overfit the Surrogate: A Case Study on Multiple-Time-Step Langevin Integrators from 2D Benchmarks to All-Atom OpenMM* — [**在线阅读 PDF**](./paper/paper.pdf) | [**LaTeX 源码**](./paper/paper.tex)
+
+<p align="center">
+  <img src="./paper/figures/fig1_surrogate_vs_transfer.png" alt="2D 代理基准大胜 vs OpenMM 全原子迁移失败" width="95%">
+</p>
+
 一个 OpenEvolve 基准，用于进化**多时间步长（MTS）朗之万积分器**：它在经典
 r-RESPA / BAOAB 会发生共振爆炸的外层步长下仍保持物理正确，并且在**非保守
 （旋度）力**作用下保持正确的平稳分布——这正是直接预测力 MLIP 所处的物理区间。

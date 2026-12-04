@@ -1,0 +1,287 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+\title{\textbf{When AI-Evolved Algorithms Overfit the Surrogate:\\
+A Case Study on Multiple-Time-Step Langevin Integrators\\
+from 2D Benchmarks to All-Atom OpenMM}}
+
+\author{
+Zihang Zhou\\
+\small\texttt{https://github.com/Tonystarkw12/mts-langevin-evolve}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Large-language-model-driven evolutionary search (OpenEvolve) can discover
+non-trivial numerical algorithms on physics benchmarks, yet little empirical
+evidence exists on whether such evolved schemes transfer from low-dimensional
+surrogates to production molecular dynamics (MD). We construct a physically
+grounded 2D multiple-time-step (MTS) Langevin benchmark with a bounded-curvature
+double well, non-conservative (curl) forcing, strict force-budget accounting,
+and blind out-of-distribution (OOD) holdouts. Across two 200-iteration
+evolutionary rounds---culminating in a strict single-trajectory $O(N)$
+walker-independence gate and state-dependent nonlinear stiffness---OpenEvolve
+discovers two mathematically coherent integrator families: midpoint-secant
+recursive least-squares (\textsc{IMID-RLS}) and zero-sum stiffness re-splitting
+(\textsc{CV-RESPA} / \textsc{Secant-ZeroSum}), improving the 5-seed fair-stride
+score from $0.333$ (classic r-RESPA/BAOAB) and $0.600$ (mollified impulse) to
+$0.859$ (Round 1) and $0.809$ (Round 2, 100/100 pass across five linear and
+nonlinear scenarios). However, 1:1 translation of the Round-2 $O(N)$ winner into
+an OpenMM \texttt{CustomIntegrator} reveals an \textbf{honest negative transfer
+result}: on all-atom alanine dipeptide (AMBER14+GBn2 implicit solvent and
+explicit TIP3P/PME water), diagonal per-DOF secant estimation suffers from
+cross-DOF slow-force coupling, overheating from $433\,\mathrm{K}$ to
+$690\,\mathrm{K}$ (2--6\,fs) before crashing at 8\,fs on GBn2 and collapsing
+Ramachandran distributions at $\ge 5\,\mathrm{fs}$ on TIP3P. Furthermore,
+wall-calibration scans map the true all-atom MTS resonance wall to
+$\sim 10\,\mathrm{fs}\approx \pi/\omega_{\mathrm{OH}}$ in both outer-thermostat
+and inner-BAOAB splittings. We document both the genuine surrogate mechanisms
+and the exact structural assumptions that broke upon transfer, offering a
+reproducible negative-result and methodology case study for AI-for-algorithms
+research.
+\end{abstract}
+
+\section{Introduction}
+Multiple-time-step (MTS) integrators such as r-RESPA~\cite{tuckerman1992reversible}
+accelerate molecular dynamics (MD) by evaluating expensive long-range or
+machine-learned interatomic potential (MLIP) forces at a large outer step
+$\Delta t_{\mathrm{slow}}$ while integrating stiff local forces at
+$\Delta t_{\mathrm{fast}} = \Delta t_{\mathrm{slow}} / n_{\mathrm{sub}}$.
+Classic r-RESPA suffers from parametric resonance near
+$\Delta t_{\mathrm{slow}} \approx \pi / \omega_f$, where impulsive outer kicks
+pump energy into fast vibrational modes~\cite{garcia1998long,izaguirre1999longer}.
+When forces are also non-conservative (e.g.\ direct-force MLIPs), detailed
+balance breaks and the stationary distribution depends on the true Langevin
+friction $\gamma$, precluding naive overdamping.
+
+Recent LLM-guided evolutionary frameworks such as OpenEvolve promise automated
+discovery of numerical methods when paired with a fast, automated evaluator.
+This technical report documents a complete end-to-end experiment: (1) designing
+an anti-cheat, physically rigorous 2D MTS-Langevin surrogate benchmark;
+(2) running two 200-iteration evolutionary rounds; and (3) transferring the
+winning $O(N)$ algorithm directly to all-atom MD in OpenMM~8.6.1. Our central
+finding is a sharp contrast between strong, verified gains on the 2D surrogate
+and clear failure on all-atom MD---demonstrating how evolutionary search
+exploits structural simplifications of the surrogate rather than solving the
+target physical regime.
+
+\section{2D Surrogate Benchmark and Evolutionary Setup}
+
+\subsection{Physical Model and Anti-Cheat Gates}
+Each walker has slow conformational coordinate $q_s$ and fast vibrational
+coordinate $q_f$. To ensure that baseline failure is genuine MTS resonance
+rather than a quartic slow-mode Verlet blowup, we use a bounded-curvature
+asymmetric double well:
+\begin{equation}
+    U_s(q_s) = \frac{a}{2} q_s^2 + h \operatorname{sech}^2(b q_s) - \text{tilt}\cdot q_s,
+    \qquad \max_{q_s} U_s''(q_s) = a + \frac{2}{3} h b^2.
+\end{equation}
+A divergence-free curl force $\mathbf{F}_{\mathrm{nc}} = (\partial_{q_f} P, -\partial_{q_s} P)$
+from $P = \varepsilon \tanh(q_s)\tanh(q_f)$ breaks detailed balance, requiring a
+converged numerical reference (4096 walkers, $\Delta t_{\mathrm{ref}} = \pi/(40\omega_f)$)
+stored in a gitignored opaque-token directory. The force split mirrors real MTS:
+\begin{align}
+    F_{\mathrm{slow}, f}(q) &= -\kappa_c q_f \big(1 + \eta_{\mathrm{mod}}\tanh q_s\big) - \eta_{\mathrm{cub}} q_f^3 - \lambda q_s, \\
+    F_{\mathrm{fast}, f}(q) &= -\omega_f^2 q_f - \varepsilon \operatorname{sech}^2(q_s)\tanh(q_f),
+\end{align}
+with $\eta_{\mathrm{mod}} = \eta_{\mathrm{cub}} = 0$ in linear scenarios
+(\texttt{S1\_primary}, \texttt{S2\_soft}, blind \texttt{S3\_stiff}) and
+$\eta_{\mathrm{mod}}\in\{0.6, 0.7\}$, $\eta_{\mathrm{cub}}\in\{60, 80\}$ in
+Round-2 nonlinear state-dependent stiffness scenarios (\texttt{S4\_nonlinear},
+blind \texttt{S5\_nonlinear\_blind}).
+
+The evaluator enforces: (i) force-call budgets ($N_{\mathrm{slow}} \le n_{\mathrm{steps}}+1$,
+$N_{\mathrm{fast}} \le 2 n_{\mathrm{steps}} n_{\mathrm{sub}} + 5$);
+(ii) mandatory barrier crossing from the shallow left well; (iii) kinetic
+temperature and fast-width guards; (iv) zero leakage of blind holdouts into
+\texttt{combined\_score} or LLM-visible artifacts; (v) fair snapshot capping
+(\texttt{MAX\_SNAPSHOTS=25}) in Round~2; and (vi) a strict single-trajectory
+$O(N)$ walker-independence gate in Round~2 verifying that walker~0 at $k_B T = 0$
+evolves identically for $N_{\mathrm{walkers}}=1$ vs.\ $N_{\mathrm{walkers}}=8$
+within $10^{-6}$.
+
+\section{Evolved Mechanisms on the 2D Surrogate}
+
+\subsection{Round 1 (Linear 2D, 200 Iterations)}
+Using \texttt{stepcode/step-5} (80\%) and \texttt{copilot/gpt-4.1} (20\%) over
+4 islands (56\,min wall time, 158 archived programs), OpenEvolve independently
+discovered two valid, black-box algorithm families that preserve exact effective
+friction $\gamma$:
+\begin{enumerate}
+    \item \textbf{Midpoint-Secant RLS (\textsc{IMID-RLS}, Island~3)}:
+    evaluates $F_{\mathrm{slow}}$ at a stochastic midpoint $q_{\mathrm{mid}}$,
+    tracks the local fast-channel Jacobian $J$ via exponentially weighted RLS
+    ($\lambda_{\mathrm{RLS}}=0.95$) from consecutive secants, and applies the
+    linearized residual inside the inner BAOAB loop.
+    \item \textbf{Zero-Sum Control-Variate RESPA (\textsc{CV-RESPA}, Islands~1--2)}:
+    fits an online ridge-regression affine proxy $\hat{F}_f(q) = b_0 + J q_f + L q_s$,
+    subtracts $\hat{F}_f$ from the outer kick, and adds it back inside the inner
+    loop so that $F_{\mathrm{slow}}^{\mathrm{eff}} + F_{\mathrm{fast}}^{\mathrm{eff}} \equiv F_{\mathrm{slow}} + F_{\mathrm{fast}}$
+    identically.
+\end{enumerate}
+Under 5 unseen seeds with locked \texttt{stride=25}, \textsc{CV-RESPA} reaches
+$0.8593$ and \textsc{IMID-RLS} reaches $0.8572$, outperforming classic
+r-RESPA/BAOAB ($0.3328$, $+158\%$) and standard long-average mollified impulse
+($0.5996$, $+43\%$). However, OOD stress tests exposed two limitations: both
+families relied on cross-walker pooled regression and degraded under 3$\times$
+state-dependent nonlinear stiffness.
+
+\subsection{Round 2 (Nonlinear Stiffness + Single-Walker $O(N)$, 200 Iterations)}
+Adding \texttt{S4\_nonlinear}, \texttt{S5\_nonlinear\_blind}, fair snapshot
+capping, and the single-walker $O(N)$ gate (which immediately rejected Round-1
+winners with zero score), we ran 200 iterations using \texttt{GLM-5.3-Flash}
+(70\%, low reasoning effort) + \texttt{copilot/gpt-4.1} (30\%) in 78\,min.
+OpenEvolve discovered a clean \textbf{per-walker diagonal-secant zero-sum
+splitting (\textsc{Secant-ZeroSum})}:
+\begin{align}
+    r_{1,i} &= F_{\mathrm{slow}, f}(q_i) + \kappa_i q_{f,i}, \qquad
+    F_{\mathrm{inner}, f}(q_i) = F_{\mathrm{fast}, f}(q_i) - \kappa_i q_{f,i} + r_{1,i}, \\
+    \kappa_i &\leftarrow 0.7\,\kappa_i + 0.3\,\operatorname{clip}\!\left(
+        -\frac{\Delta F_{\mathrm{slow}, f, i}}{\Delta q_{f,i}},\, 0,\, \Delta t_{\mathrm{fast}}^{-2}
+    \right),
+\end{align}
+where $r_{1,i}$ is distributed uniformly across all $2 n_{\mathrm{sub}}$ inner
+half-kicks. Requiring zero matrix inversions and zero cross-walker coupling,
+\textsc{Secant-ZeroSum} achieves a 5-seed combined score of $\mathbf{0.8092}$
+(vs.\ $0.2970$ baseline) with \textbf{100/100 pass rate} across all five linear
+and nonlinear scenarios, including $0.8373$ on the unseen nonlinear holdout
+\texttt{S5\_nonlinear\_blind} (Figure~\ref{fig:fig1}a).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig1_surrogate_vs_transfer.pdf}
+    \caption{(a) 5-seed fair-stride scores on the 2D surrogate benchmark across
+    Round~1 (linear) and Round~2 (nonlinear + strict single-walker $O(N)$).
+    (b) 1:1 OpenMM \texttt{CustomIntegrator} transfer on unconstrained AMBER14+GBn2
+    alanine dipeptide: \textsc{Secant-ZeroSum} overheats across 2--6\,fs and
+    crashes at 8\,fs, while classic RESPA-BAOAB remains stable until the real
+    MTS wall at $\sim 10\,\mathrm{fs}$.}
+    \label{fig:fig1}
+\end{figure}
+
+\section{All-Atom OpenMM Transfer Study}
+
+\subsection{Experimental Protocol}
+We translated \textsc{Secant-ZeroSum} 1:1 into an OpenMM~8.6.1
+\texttt{CustomIntegrator} using \texttt{PerDofVariable} arrays for $\kappa_i$,
+$x_{\mathrm{ref},i}$, $r_{1,i}$, $x_{\mathrm{prev},i}$, and $f_{1,\mathrm{prev},i}$,
+with mass-scaled stability clipping $[0, 0.25\,m_i/\Delta t_{\mathrm{fast}}^2]$
+and a secant displacement gate $|\Delta x_i| > 2\times 10^{-3}\,\mathrm{nm}$.
+We tested two standard alanine dipeptide (ACE-ALA-NME) systems on OpenCL GPU
+(RTX~4090 / RTX~4080), splitting bonds+angles into group~0 (fast) and
+torsions+nonbonded+solvent into group~1 (slow), $n_{\mathrm{sub}}=8$,
+$T=300\,\mathrm{K}$, $\gamma=2\,\mathrm{ps}^{-1}$, 200\,ps production (20\,ps
+burn-in), against a $0.5\,\mathrm{fs}$ \texttt{LangevinMiddleIntegrator}
+reference and a $1.0\,\mathrm{fs}$ control to measure the $W_1$ noise floor:
+\begin{itemize}
+    \item \textbf{Unconstrained GBn2} (22 atoms, \texttt{constraints=None}): retains
+    full $\sim 10\,\mathrm{fs}$ X--H bond vibrations to expose MTS resonance.
+    \item \textbf{Constrained Explicit TIP3P} (715 atoms, PME, \texttt{HBonds} +
+    \texttt{rigidWater}): production solvated MD configuration with constraint
+    projections inside the \texttt{CustomIntegrator}.
+\end{itemize}
+
+\subsection{Negative Transfer Result and Real Wall Map}
+Table~\ref{tab:openmm} and Figures~\ref{fig:fig1}b--\ref{fig:fig2} summarize the
+transfer results.
+
+\begin{table}[t]
+\centering
+\caption{All-atom OpenMM transfer results (200\,ps, $T_{\mathrm{target}}=300\,\mathrm{K}$,
+$W_1(\phi)$ noise floor $0.031$ on GBn2 and $0.151$ on TIP3P).}
+\label{tab:openmm}
+\small
+\begin{tabular}{@{}rcccc@{}}
+\toprule
+$\Delta t_{\mathrm{slow}}$ & \multicolumn{2}{c}{\textbf{GBn2 (Unconstrained)}} & \multicolumn{2}{c}{\textbf{TIP3P (Constrained PME)}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+(fs) & RESPA-BAOAB ($T / W_1\phi$) & Secant-ZS ($T / W_1\phi$) & RESPA-BAOAB ($T / W_1\phi$) & Secant-ZS ($T / W_1\phi$) \\
+\midrule
+2.0 & 284.4\,K / 0.143 & 433.0\,K / 0.206 & 259.3\,K / 0.081 & \textbf{299.1\,K} / 0.373 \\
+4.0 & 284.5\,K / 0.068 & 586.4\,K / 0.350 & 230.5\,K / 0.417 & 175.0\,K / 0.203 \\
+5.0 & 287.5\,K / 0.106 & 627.6\,K / 0.358 & 220.7\,K / 0.029 & 143.0\,K / \textbf{1.141} \\
+6.0 & 281.3\,K / 0.116 & 690.2\,K / 0.346 & 210.1\,K / 0.151 & 125.2\,K / \textbf{1.197} \\
+8.0 & 286.9\,K / 0.028 & \textbf{CRASH} & 193.2\,K / 0.224 & 112.0\,K / 0.245 \\
+10.0 & \textbf{CRASH} (Outer-OU \& BAOAB) & \textbf{CRASH} & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig2_wall_and_tip3p.pdf}
+    \caption{(a) Wall-calibration scan on unconstrained GBn2 alanine dipeptide:
+    both outer-thermostat RESPA and inner-BAOAB remain stable through 8\,fs and
+    crash at $10\,\mathrm{fs} \approx \pi/\omega_{\mathrm{OH}}$.
+    (b) Explicit TIP3P/PME (constrained): no hard stability wall through 8\,fs,
+    but \textsc{Secant-ZeroSum} collapses the Ramachandran $\phi$ distribution
+    at 5--6\,fs ($W_1(\phi) \approx 1.2 \gg 0.15$ noise floor).}
+    \label{fig:fig2}
+\end{figure}
+
+Three concrete conclusions emerge:
+\begin{enumerate}
+    \item \textbf{\textsc{Secant-ZeroSum} fails to transfer to all-atom MD.}
+    On GBn2, it overheats monotonically ($433\to 690\,\mathrm{K}$) and crashes
+    at 8\,fs; on TIP3P, despite accurate temperature at 2\,fs ($299.1\,\mathrm{K}$),
+    its $\phi$ distribution is worse than RESPA ($0.373$ vs.\ $0.081$) and
+    collapses at 5--6\,fs ($W_1(\phi) \approx 1.2$, $T=125$--$143\,\mathrm{K}$).
+    \item \textbf{Root cause: surrogate structural assumptions.}
+    In our 2D surrogate, the fast-channel slow force is separable and carries an
+    amplified residual stiffness ratio $\kappa_c / \omega_f^2 \approx 19\%$. In
+    all-atom MD, torsion and nonbonded/GB forces are strongly coupled across
+    multiple atomic coordinates while contributing only $\sim 1$--$5\%$ of X--H
+    bond stiffness. Per-DOF diagonal secants $-\Delta f_{1,i}/\Delta x_i$ on
+    light hydrogen atoms therefore sample fast-vibration-dominated noise rather
+    than true diagonal curvature, injecting mismatched artificial springs.
+    \item \textbf{The real all-atom MTS wall sits at $\sim 10\,\mathrm{fs}$.}
+    A dedicated wall-calibration scan (moving the OU thermostat exclusively to
+    the outer step) confirmed that unconstrained GBn2 stays stable from 2 to
+    8\,fs and crashes at $10\,\mathrm{fs} \approx \pi/\omega_{\mathrm{OH}}$
+    under \emph{both} outer-thermostat and inner-BAOAB splittings. On
+    constrained TIP3P, no hard crash wall appears through 8\,fs; instead, both
+    methods exhibit progressive kinetic-energy cooling.
+\end{enumerate}
+
+\section{Methodological Lessons for AI-for-Algorithms}
+Our case study illustrates a recurring failure mode when using evolutionary LLM
+search to discover scientific algorithms:
+\begin{itemize}
+    \item \textbf{Surrogate overfitting is structural, not merely parametric.}
+    Even with blind OOD holdouts, nonlinear stiffness, fair sampling locks, and
+    strict $O(N)$ gates, evolution discovered a mechanism tightly coupled to
+    \emph{diagonal separability} and \emph{amplified stiffness ratios} baked
+    into the 2D surrogate.
+    \item \textbf{Falsify surrogate assumptions before scaling evolution.}
+    A 10-minute OpenMM wall-calibration scan revealed both the true resonance
+    window ($\sim 10\,\mathrm{fs}$) and cross-DOF coupling failure mode. Future
+    benchmarks targeting real MD should include non-separable multi-DOF slow
+    forces, realistic $1$--$5\%$ stiffness ratios, and short all-atom smoke
+    filters in the evaluation loop.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{tuckerman1992reversible}
+M.~Tuckerman, B.~J.~Berne, and G.~J.~Martyna,
+\emph{Reversible multiple time scale molecular dynamics},
+J.~Chem.~Phys.\ \textbf{97}, 1990--2001 (1992).
+
+\bibitem{garcia1998long}
+B.~Garc\'ia-Archilla, J.~M.~Sanz-Serna, and R.~D.~Skeel,
+\emph{Long-time-step methods for oscillatory differential equations},
+SIAM J.~Sci.~Comput.\ \textbf{20}, 930--963 (1998).
+
+\bibitem{izaguirre1999longer}
+J.~A.~Izaguirre, S.~Reich, and R.~D.~Skeel,
+\emph{Longer time steps for molecular dynamics},
+J.~Chem.~Phys.\ \textbf{110}, 9853--9864 (1999).
+\end{thebibliography}
+
+\end{document}

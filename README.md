@@ -2,6 +2,16 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](./paper/paper.pdf)
+[![Release](https://img.shields.io/badge/Release-v1.0--paper-blue.svg)](https://github.com/Tonystarkw12/mts-langevin-evolve/releases/tag/v1.0-paper)
+[![Citation](https://img.shields.io/badge/Cite-CITATION.cff-green.svg)](./CITATION.cff)
+
+> **Technical Report**: *When AI-Evolved Algorithms Overfit the Surrogate: A Case Study on Multiple-Time-Step Langevin Integrators from 2D Benchmarks to All-Atom OpenMM* — [**Read Paper (PDF)**](./paper/paper.pdf) | [**LaTeX Source**](./paper/paper.tex)
+
+<p align="center">
+  <img src="./paper/figures/fig1_surrogate_vs_transfer.png" alt="2D Surrogate Triumph vs All-Atom OpenMM Transfer Failure" width="95%">
+</p>
+
 An OpenEvolve benchmark that evolves a **multiple-time-step (MTS) Langevin
 integrator** which stays physically correct at outer steps where classic
 r-RESPA / BAOAB resonantly explodes, and that keeps the right stationary
@@ -33,6 +43,19 @@ but overfits the surrogate's structural assumptions (separable linear fast
 stiffness, ~19% stiffness ratio vs ~1–5% in real MD, no cross-DOF coupling).
 Cross-system transfer requires falsifying each surrogate assumption — that
 process, and the wall map above, are the lasting contributions here.
+
+### Citation
+
+```bibtex
+@techreport{zhou2026mts_surrogate_overfit,
+  author      = {Zihang Zhou},
+  title       = {When AI-Evolved Algorithms Overfit the Surrogate: A Case Study on Multiple-Time-Step Langevin Integrators from 2D Benchmarks to All-Atom OpenMM},
+  year        = {2026},
+  month       = {December},
+  url         = {https://github.com/Tonystarkw12/mts-langevin-evolve},
+  note        = {GitHub technical report (v1.0-paper), \url{https://github.com/Tonystarkw12/mts-langevin-evolve/blob/master/paper/paper.pdf}}
+}
+```
 
 ---
 

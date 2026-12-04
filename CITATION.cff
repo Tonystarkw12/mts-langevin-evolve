@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you reference this technical report, benchmark, or negative transfer study, please cite it as below."
+title: "When AI-Evolved Algorithms Overfit the Surrogate: A Case Study on Multiple-Time-Step Langevin Integrators from 2D Benchmarks to All-Atom OpenMM"
+type: software
+authors:
+  - family-names: "Zhou"
+    given-names: "Zihang"
+version: "1.0.0"
+date-released: "2026-12-04"
+repository-code: "https://github.com/Tonystarkw12/mts-langevin-evolve"
+url: "https://github.com/Tonystarkw12/mts-langevin-evolve/blob/master/paper/paper.pdf"
+keywords:
+  - molecular-dynamics
+  - multiple-time-step
+  - langevin-integrator
+  - openevolve
+  - openmm
+  - negative-result
+  - surrogate-overfitting
