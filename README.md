@@ -1,16 +1,39 @@
-# md_mts_evolve — evolving an anti-resonance MTS Langevin integrator
+<div align="center">
 
-**English** | [简体中文](./README.zh-CN.md)
+# When AI-Evolved Algorithms Overfit the Surrogate
 
-[![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](./paper/paper.pdf)
-[![Release](https://img.shields.io/badge/Release-v1.0--paper-blue.svg)](https://github.com/Tonystarkw12/mts-langevin-evolve/releases/tag/v1.0-paper)
-[![Citation](https://img.shields.io/badge/Cite-CITATION.cff-green.svg)](./CITATION.cff)
+**A Case Study on Multiple-Time-Step Langevin Integrators from 2D Benchmarks to All-Atom OpenMM**
 
-> **Technical Report**: *When AI-Evolved Algorithms Overfit the Surrogate: A Case Study on Multiple-Time-Step Langevin Integrators from 2D Benchmarks to All-Atom OpenMM* — [**Read Paper (PDF)**](./paper/paper.pdf) | [**LaTeX Source**](./paper/paper.tex)
+[English](./README.md) · [简体中文](./README.zh-CN.md)
+
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b?style=for-the-badge&logo=adobeacrobatreader&logoColor=white)](./paper/paper.pdf)
+[![Release](https://img.shields.io/badge/Release-v1.0--paper-1f6feb?style=for-the-badge&logo=github)](https://github.com/Tonystarkw12/mts-langevin-evolve/releases/tag/v1.0-paper)
+[![Citation](https://img.shields.io/badge/Cite-CITATION.cff-2ea043?style=for-the-badge)](./CITATION.cff)
+[![OpenMM](https://img.shields.io/badge/Verified_with-OpenMM_8.6.1-orange?style=for-the-badge)](./RESULTS_OPENMM.md)
+
+</div>
+
+> **TL;DR** — Using **OpenEvolve**, we evolved anti-resonance multiple-time-step (MTS) Langevin integrators on a physically rigorous 2D surrogate with non-conservative curl forcing, nonlinear state-dependent stiffness, and strict single-trajectory $O(N)$ gates. Evolution discovered clean, genuine mechanisms (**0.859 / 0.809** vs. Mollified Impulse **0.600** and r-RESPA **0.333**). Yet 1:1 transfer into **OpenMM `CustomIntegrator`** on all-atom alanine dipeptide (GBn2 & TIP3P/PME) reveals an **honest negative result**: per-DOF diagonal secant estimation overfits the surrogate's separability and amplified stiffness ratio (~19% vs. 1–5% in real MD), overheating on GBn2 and collapsing at $\ge 5\text{ fs}$ on TIP3P. We also map the real all-atom MTS resonance wall to **$\sim 10\text{ fs} \approx \pi/\omega_{\text{OH}}$** across both outer-thermostat and inner-BAOAB splittings.
 
 <p align="center">
-  <img src="./paper/figures/fig1_surrogate_vs_transfer.png" alt="2D Surrogate Triumph vs All-Atom OpenMM Transfer Failure" width="95%">
+  <img src="./paper/figures/fig1_surrogate_vs_transfer.png" alt="2D Surrogate Triumph vs All-Atom OpenMM Transfer Failure" width="96%">
+  <br>
+  <em><b>Figure 1.</b> Left: 5-seed fair-stride scores on the 2D surrogate (Round 1 linear &amp; Round 2 nonlinear single-walker O(N)). Right: 1:1 OpenMM transfer on unconstrained GBn2 alanine dipeptide — Secant-ZeroSum overheats (433→690 K) and crashes at 8 fs while RESPA-BAOAB stays stable until the real ~10 fs wall.</em>
 </p>
+
+<p align="center">
+  <img src="./paper/figures/fig2_wall_and_tip3p.png" alt="Real All-Atom Wall Map and Explicit TIP3P Results" width="96%">
+  <br>
+  <em><b>Figure 2.</b> Left: Wall-calibration scan on unconstrained GBn2 confirms both outer-OU and inner-BAOAB crash at ~10 fs. Right: Explicit TIP3P/PME (constrained) shows distribution collapse for Secant-ZeroSum at 5–6 fs (W<sub>1</sub>(&phi;) &approx; 1.2 &gg; 0.15 noise floor).</em>
+</p>
+
+---
+
+### What's Inside
+
+- 📄 **Technical Report**: [`paper/paper.pdf`](./paper/paper.pdf) (5 pages) · [`paper/paper.tex`](./paper/paper.tex) · [`paper/make_figures.py`](./paper/make_figures.py)
+- 🧪 **Evolution Archives**: [`RESULTS_RUN1.md`](./RESULTS_RUN1.md) · [`results/run1_20261202_ckpt200/`](./results/run1_20261202_ckpt200/) · [`results/run2_20261203_ckpt200/`](./results/run2_20261203_ckpt200/)
+- 🧬 **OpenMM Transfer & Wall Map**: [`RESULTS_OPENMM.md`](./RESULTS_OPENMM.md) · [`openmm_verify.py`](./openmm_verify.py) · [`calib_wall.py`](./calib_wall.py)
 
 An OpenEvolve benchmark that evolves a **multiple-time-step (MTS) Langevin
 integrator** which stays physically correct at outer steps where classic

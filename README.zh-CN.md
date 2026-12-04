@@ -1,16 +1,39 @@
-# md_mts_evolve — 进化抗共振的多时间步长朗之万积分器
+<div align="center">
 
-[English](./README.md) | **简体中文**
+# 当 AI 进化的算法过拟合了代理基准
 
-[![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](./paper/paper.pdf)
-[![Release](https://img.shields.io/badge/Release-v1.0--paper-blue.svg)](https://github.com/Tonystarkw12/mts-langevin-evolve/releases/tag/v1.0-paper)
-[![Citation](https://img.shields.io/badge/Cite-CITATION.cff-green.svg)](./CITATION.cff)
+**多时间步长朗之万积分器：从 2D 基准到全原子 OpenMM 的迁移案例研究**
 
-> **技术报告（英文 PDF）**：*When AI-Evolved Algorithms Overfit the Surrogate: A Case Study on Multiple-Time-Step Langevin Integrators from 2D Benchmarks to All-Atom OpenMM* — [**在线阅读 PDF**](./paper/paper.pdf) | [**LaTeX 源码**](./paper/paper.tex)
+[English](./README.md) · [简体中文](./README.zh-CN.md)
+
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b?style=for-the-badge&logo=adobeacrobatreader&logoColor=white)](./paper/paper.pdf)
+[![Release](https://img.shields.io/badge/Release-v1.0--paper-1f6feb?style=for-the-badge&logo=github)](https://github.com/Tonystarkw12/mts-langevin-evolve/releases/tag/v1.0-paper)
+[![Citation](https://img.shields.io/badge/Cite-CITATION.cff-2ea043?style=for-the-badge)](./CITATION.cff)
+[![OpenMM](https://img.shields.io/badge/Verified_with-OpenMM_8.6.1-orange?style=for-the-badge)](./RESULTS_OPENMM.md)
+
+</div>
+
+> **一句话总结** — 我们用 **OpenEvolve** 在严格防作弊的 2D 代理基准（含非保守旋度力、非线性状态依赖刚度与单轨迹 $O(N)$ 闸门）上进化抗共振 MTS 朗之万积分器，发现了两个数学上干净的新机制（5 种子 **0.859 / 0.809**，大幅超越 Mollified Impulse **0.600** 与 r-RESPA **0.333**）。但 1:1 转写为 **OpenMM `CustomIntegrator`** 在全原子丙氨酸二肽（GBn2 与 TIP3P/PME）验货时得到**诚实的负结果**：逐自由度对角割线过拟合了 2D 代理的可分性与放大刚度占比（~19% vs 真实 MD 1–5%），在 GBn2 上持续过热并崩溃，在 TIP3P 上 $\ge 5\text{ fs}$ 分布崩坏。同时我们测绘了真实全原子 MTS 共振墙：**无约束体系在 $\sim 10\text{ fs} \approx \pi/\omega_{\text{OH}}$ 双控温结构均崩溃**。
 
 <p align="center">
-  <img src="./paper/figures/fig1_surrogate_vs_transfer.png" alt="2D 代理基准大胜 vs OpenMM 全原子迁移失败" width="95%">
+  <img src="./paper/figures/fig1_surrogate_vs_transfer.png" alt="2D 代理基准大胜 vs OpenMM 全原子迁移失败" width="96%">
+  <br>
+  <em><b>图 1.</b> 左：2D 代理基准 5 种子公平对比（Round 1 线性 + Round 2 非线性单轨迹 O(N)）。右：OpenMM 无约束 GBn2 丙氨酸二肽 1:1 迁移测试——Secant-ZeroSum 持续过热（433→690 K）并于 8 fs 崩溃，而 RESPA-BAOAB 稳定直至真实 ~10 fs 共振墙。</em>
 </p>
+
+<p align="center">
+  <img src="./paper/figures/fig2_wall_and_tip3p.png" alt="真实全原子共振墙测绘与 TIP3P 显式溶剂结果" width="96%">
+  <br>
+  <em><b>图 2.</b> 左：无约束 GBn2 墙标定证实外层控温与内层 BAOAB 均在 ~10 fs 崩溃。右：显式 TIP3P/PME（约束构型）中 Secant-ZeroSum 在 5–6 fs 出现分布崩坏（W<sub>1</sub>(&phi;) &approx; 1.2 &gg; 0.15 噪声底）。</em>
+</p>
+
+---
+
+### 仓库导航
+
+- 📄 **技术报告（英文）**：[`paper/paper.pdf`](./paper/paper.pdf)（5 页） · [`paper/paper.tex`](./paper/paper.tex) · [`paper/make_figures.py`](./paper/make_figures.py)
+- 🧪 **两轮进化归档**：[`RESULTS_RUN1.md`](./RESULTS_RUN1.md) · [`results/run1_20261202_ckpt200/`](./results/run1_20261202_ckpt200/) · [`results/run2_20261203_ckpt200/`](./results/run2_20261203_ckpt200/)
+- 🧬 **OpenMM 验货与墙测绘**：[`RESULTS_OPENMM.md`](./RESULTS_OPENMM.md) · [`openmm_verify.py`](./openmm_verify.py) · [`calib_wall.py`](./calib_wall.py)
 
 一个 OpenEvolve 基准，用于进化**多时间步长（MTS）朗之万积分器**：它在经典
 r-RESPA / BAOAB 会发生共振爆炸的外层步长下仍保持物理正确，并且在**非保守
