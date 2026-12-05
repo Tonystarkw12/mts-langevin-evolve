@@ -34,6 +34,7 @@
 - 📄 **Technical Report**: [`paper/paper.pdf`](./paper/paper.pdf) (5 pages) · [`paper/paper.tex`](./paper/paper.tex) · [`paper/make_figures.py`](./paper/make_figures.py)
 - 🧪 **Evolution Archives**: [`RESULTS_RUN1.md`](./RESULTS_RUN1.md) · [`results/run1_20261202_ckpt200/`](./results/run1_20261202_ckpt200/) · [`results/run2_20261203_ckpt200/`](./results/run2_20261203_ckpt200/)
 - 🧬 **OpenMM Transfer & Wall Map**: [`RESULTS_OPENMM.md`](./RESULTS_OPENMM.md) · [`openmm_verify.py`](./openmm_verify.py) · [`calib_wall.py`](./calib_wall.py)
+- 🧮 **Lean 4 Formal Verification**: [`lean/ZeroSum.lean`](./lean/ZeroSum.lean) — the zero-sum re-splitting identities proved in core Lean 4 (v4.35.0, zero axioms beyond definitions): `cv_respa_zerosum` (exact for *any* learned proxy), `secant_zerosum_at_anchor` (exact iff at the anchor `x = x_ref`), and `secant_residual_spring` (the first-order residual `kappa*(x_ref - x)` away from the anchor — the algebraic root cause of the transfer failure).
 
 An OpenEvolve benchmark that evolves a **multiple-time-step (MTS) Langevin
 integrator** which stays physically correct at outer steps where classic

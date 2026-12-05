@@ -34,6 +34,7 @@
 - 📄 **技术报告（英文）**：[`paper/paper.pdf`](./paper/paper.pdf)（5 页） · [`paper/paper.tex`](./paper/paper.tex) · [`paper/make_figures.py`](./paper/make_figures.py)
 - 🧪 **两轮进化归档**：[`RESULTS_RUN1.md`](./RESULTS_RUN1.md) · [`results/run1_20261202_ckpt200/`](./results/run1_20261202_ckpt200/) · [`results/run2_20261203_ckpt200/`](./results/run2_20261203_ckpt200/)
 - 🧬 **OpenMM 验货与墙测绘**：[`RESULTS_OPENMM.md`](./RESULTS_OPENMM.md) · [`openmm_verify.py`](./openmm_verify.py) · [`calib_wall.py`](./calib_wall.py)
+- 🧮 **Lean 4 形式化验证**：[`lean/ZeroSum.lean`](./lean/ZeroSum.lean) — 零和力重分裂恒等式的 Lean 4（v4.35.0，纯核心库、零公理依赖）机器证明：`cv_respa_zerosum`（对**任意**学习代理精确成立）、`secant_zerosum_at_anchor`（当且仅当在锚点 `x = x_ref` 处精确成立）、`secant_residual_spring`（锚点外的一阶残差弹簧 `kappa*(x_ref - x)`——正是迁移失败的代数根源）。
 
 一个 OpenEvolve 基准，用于进化**多时间步长（MTS）朗之万积分器**：它在经典
 r-RESPA / BAOAB 会发生共振爆炸的外层步长下仍保持物理正确，并且在**非保守
